@@ -8,6 +8,7 @@ import type { AppState, StartInput } from "../../shared/views";
 import { t } from "../i18n";
 import { AutoText, Badge, Button, Empty, Field, Icon, Segmented, Spinner } from "../kit";
 import { call } from "../orca";
+import { startSummary } from "../start-summary";
 
 type Choice = { key: string; label: string; team: Team; source: StartInput["team"]; kind: "file" | "preset" };
 
@@ -50,6 +51,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
   const choice = choices.find((entry) => entry.key === picked) ?? choices[0] ?? null;
   const canNew = focused?.projectKind === "git" && !!focused.projectPath;
   const suggestedName = (request.trim().split("\n")[0] ?? "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 36).toLowerCase() || "team-task";
+  const newWorktree = where === "new" && canNew;
 
   if (!focused) return <Empty icon="folder">{t("app.start.noWorkspace")}</Empty>;
 
@@ -62,7 +64,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
       request,
       ...(mode === "team-default" ? {} : { mode }),
       ...(language === "auto" ? {} : { language }),
-      ...(where === "new" && canNew ? { projectPath: focused.projectPath!, newWorkspace: { name: name.trim() || suggestedName } } : { workspacePath: focused.path }),
+      ...(newWorktree ? { projectPath: focused.projectPath!, newWorkspace: { name: name.trim() || suggestedName } } : { workspacePath: focused.path }),
     };
     void call("start", input, 200_000)
       .then((result) => onStarted(result.terminalId))
@@ -112,6 +114,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
       </div>
 
       {error ? <div className="callout small" style={{ "--tone": "var(--bad)" } as CSSProperties}>{error}</div> : null}
+      {choice ? <span className="tiny muted">{startSummary(choice.team, newWorktree ? t("app.start.summaryWorktree", { name: name.trim() || suggestedName }) : focused.name)}</span> : null}
       <Button variant="primary" size="lg" icon="play" block disabled={!choice || busy !== null} onClick={start}>
         {busy === "start" ? t("app.start.starting") : t("app.start.go")}
       </Button>

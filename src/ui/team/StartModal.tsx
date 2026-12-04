@@ -6,6 +6,7 @@ import type { AppState } from "../../shared/views";
 import { t } from "../i18n";
 import { Button, Icon, Segmented, Spinner } from "../kit";
 import { call } from "../orca";
+import { startSummary } from "../start-summary";
 import { GrowText, languageOptions, Select, type LanguageChoice } from "./controls";
 import type { TeamDraft } from "./draft";
 import { projectOfFocus } from "./project";
@@ -61,6 +62,10 @@ export function StartModal({ team, check, onClose, onStarted }: { team: TeamDraf
   const worktreeName = name.trim() || suggestName(request, team);
   const placeReady = where === "here" ? !!focusedPath : !!projectPath;
   const ready = !!check.team && !!request.trim() && !!state && placeReady && !busy;
+  // Why Start is off, once the workspaces are known (while they load, the spinner says so).
+  const blocked = busy || !state ? null : !check.team ? "invalid" : !request.trim() ? "request" : !placeReady ? (where === "here" ? "here" : "project") : null;
+  const place = where === "here" ? state?.focused?.name : worktreeName;
+  const summary = check.team && place ? startSummary(check.team, where === "here" ? place : t("app.start.summaryWorktree", { name: place })) : null;
 
   const start = async () => {
     if (!ready || !check.team || !state) return;
@@ -171,10 +176,11 @@ export function StartModal({ team, check, onClose, onStarted }: { team: TeamDraf
           )}
 
           {error ? <div className="te-callout bad"><Icon name="alert" size={14} /><span>{t("editor.startModal.failed", { error })}</span></div> : null}
+          {summary ? <p className="te-hint">{summary}</p> : null}
         </div>
 
         <div className="te-modal-foot">
-          <span className="te-hint grow">{t("editor.startModal.inlineNote")}</span>
+          <span className="te-hint grow">{blocked ? t(`editor.startModal.why.${blocked}`) : t("editor.startModal.inlineNote")}</span>
           <Button onClick={onClose} disabled={busy}>{t("editor.cancel")}</Button>
           <Button variant="primary" icon={busy ? undefined : "play"} onClick={start} disabled={!ready}>
             {busy ? <Spinner /> : null}
