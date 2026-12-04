@@ -9401,6 +9401,18 @@ async function closeActive(leadId, lang) {
   await store.mutate(active.id, (run) => ({ ...run, status: "closed", claims: [], updatedAt: now() }));
   return null;
 }
+async function endLeadSession(leadId) {
+  await store.patchLead(leadId, { endedAt: now() });
+  const run = store.leadRun(leadId, true);
+  if (!run) return;
+  await store.mutate(run.id, (current) => ({ ...current, status: "closed", claims: [], updatedAt: now() }));
+  for (const member of run.members) {
+    const session = store.member(member.agentId);
+    if (!orchestra?.holds(session)) continue;
+    await orchestra.abandon(session.dispatchId).catch(() => false);
+    await store.patchMember(member.agentId, { dispatchId: void 0, orcaTaskId: void 0 });
+  }
+}
 var staffing = /* @__PURE__ */ new Set();
 var isStaffing = (runId) => [...staffing].some((lock) => lock.startsWith(`${runId}:`));
 function staffableRoles(ctx, run) {
@@ -11539,7 +11551,7 @@ ${prompt}`, focus: false });
       return { ok: true };
     },
     endSession: async ({ terminalId }) => {
-      await store2.patchLead(terminalId, { endedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await endLeadSession(terminalId);
       return { ok: true };
     },
     nudge: async ({ runId }) => {
@@ -11969,7 +11981,7 @@ async function handleClient(request, deps) {
       const found = await lead(words[0]);
       if (typeof found === "string") return fail2(found);
       await api.endSession({ terminalId: found.terminalId });
-      return ok2([`Ended the session ${found.terminalId}. Its agents stay open in Orca.`], { ended: true });
+      return ok2([`Ended the session ${found.terminalId} and closed its run. Its agents stay open in Orca.`], { ended: true });
     }
     default:
       return fail2(`Unknown command "${request.command}".

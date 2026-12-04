@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
-import { advance, handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
+import { advance, endLeadSession, handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { Store, type LeadSession } from "../src/worker/store";
@@ -468,6 +468,24 @@ describe("members that ride Orca's orchestration", () => {
     expect(reply.text).toContain("Stopped 1 member worker");
     expect(on.calls.some((args) => args.slice(0, 2).join(" ") === "orchestration worker-stop" && args.join(" ").includes("ctx_stop"))).toBe(true);
     expect(closed).toHaveBeenCalledWith("term_d4");
+    expect(store.get(run.id)!.status).toBe("closed");
+  });
+
+  it("ends a session: marks it ended, closes its run with members still working, settles their dispatches, and stops moving it", async () => {
+    await detectOrchestration(on);
+    const run = await memberRun("term_d9", "ctx_end");
+    await store.mutate(run.id, (current) => addTasks(current, [{ title: "Write the notes", role: "writer" }], "lead", new Date().toISOString()).run);
+    expect(store.get(run.id)!.members[0]!.state).toBe("working");
+    await endLeadSession("lead1");
+    expect(store.lead("lead1")!.endedAt).not.toBeNull();
+    expect(store.get(run.id)!.status).toBe("closed");
+    expect(on.callsOf("orchestration worker-abandon")).toEqual([["orchestration", "worker-abandon", "--dispatch", "ctx_end"]]);
+    expect(store.member("term_d9")!.dispatchId).toBeUndefined();
+    // The member's later turn end and the sweep's catch-up no longer reach the closed run.
+    on.idle("term_d9");
+    await onAgentStatus({ terminalId: "term_d9", state: "done" });
+    await advance(run.id);
+    expect(on.sent).toEqual([]);
     expect(store.get(run.id)!.status).toBe("closed");
   });
 

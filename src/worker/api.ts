@@ -12,7 +12,7 @@ import type { AppState, LeadView, OverviewView, PendingBriefView, ProjectView, R
 import type { OrcaAdapter } from "./adapter";
 import { surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused } from "./adapter";
-import { advance, resolveModel } from "./collab";
+import { advance, endLeadSession, resolveModel } from "./collab";
 import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
 import { readPresets, saveTeamFile, teamFiles, teamOfLead, writePresets } from "./teams";
 import { modelChoices } from "./model-choices";
@@ -489,7 +489,7 @@ export function createApi(deps: ApiDeps) {
       return { ok: true };
     },
     endSession: async ({ terminalId }: { terminalId: string }) => {
-      await store.patchLead(terminalId, { endedAt: new Date().toISOString() });
+      await endLeadSession(terminalId);
       return { ok: true };
     },
     nudge: async ({ runId }: { runId: string }) => {
