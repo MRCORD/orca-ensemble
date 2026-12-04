@@ -1,6 +1,6 @@
 // Teams: files in the project (`.agents/teams/*.team.json`) and presets in the plugin's storage.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { toJson } from "../shared/json";
 import { checkTeam, parseTeam, PresetSchema, serializeTeam, teamFileName, teamTitle, TEAM_SUFFIX, TEAMS_DIR, type Preset, type Team } from "../shared/team";
@@ -28,9 +28,12 @@ export async function teamFiles(root: string): Promise<TeamFile[]> {
   return files;
 }
 
-async function ensureIgnored(root: string): Promise<void> {
+/** Keeps `.agents/<entry>` out of git: run report links and preset edit files are local; team files are shared. */
+export async function ignoreLocally(root: string, entry: "runs/" | "presets/"): Promise<void> {
   const ignore = join(root, ".agents", ".gitignore");
-  if (!existsSync(ignore)) await writeFile(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => undefined);
+  const text = await readFile(ignore, "utf8").catch(() => null);
+  if (text === null) await writeFile(ignore, `# Ensemble plugin: run report links and preset edits are local; team files are shared.\n${entry}\n`).catch(() => undefined);
+  else if (!text.split(/\r?\n/).some((line) => line.trim() === entry)) await appendFile(ignore, `${text === "" || text.endsWith("\n") ? "" : "\n"}${entry}\n`).catch(() => undefined);
 }
 
 /** Writes a team into a checkout; a new file gets a name from the team's title. Returns the relative path. */
@@ -38,7 +41,7 @@ export async function saveTeamFile(root: string, team: Team, file?: string): Pro
   const checked = checkTeam(team);
   if (!checked.ok) throw new Error(checked.errors.join("\n"));
   await mkdir(join(root, TEAMS_DIR), { recursive: true });
-  await ensureIgnored(root);
+  await ignoreLocally(root, "runs/");
   let relative = file;
   if (!relative) {
     const base = teamFileName(teamTitle(checked.team));

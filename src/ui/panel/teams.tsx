@@ -42,6 +42,10 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
     if (!root) return;
     void call("openTeamFile", { root, file }).then((result) => setError(result.ok ? null : result.error ?? null));
   };
+  const editPreset = (id: string) => {
+    if (!root) return;
+    void call("editPreset", { id, root }).then((result) => setError(result.ok ? null : result.error), (reason: unknown) => setError(String(reason)));
+  };
   const create = (presetId?: string, title?: string) => {
     if (!root) return;
     setBusy(true);
@@ -155,6 +159,7 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
               </div>
             ) : (
               <div className="row">
+                {root ? <Button size="sm" icon="external" title={t("app.teams.editHint")} onClick={() => editPreset(preset.id)}>{t("app.teams.edit")}</Button> : null}
                 {root ? <Button size="sm" icon="copy" disabled={busy} onClick={() => create(preset.id, teamTitle(preset.team))}>{t("app.teams.saveToProject")}</Button> : null}
                 <Button size="sm" variant="ghost" icon="edit" title={t("app.teams.rename")} onClick={() => setRenaming({ id: preset.id, name: teamTitle(preset.team), error: null })} />
                 <Button size="sm" variant="ghost" icon="trash" title={t("app.teams.delete")} onClick={() => setConfirming(preset.id)} />
