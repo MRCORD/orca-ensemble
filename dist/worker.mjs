@@ -319,6 +319,11 @@ var OrcaAdapter = class _OrcaAdapter {
   agents = /* @__PURE__ */ new Map();
   /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
   chatsBySession = /* @__PURE__ */ new Map();
+  /**
+   * The chat an agent session belongs to by what the collaboration code stored, set by it: after a restart, a chat that
+   * sent no status event since is known only from that.
+   */
+  storedChat = () => null;
   /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
   chatHome = () => null;
   /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
@@ -423,14 +428,25 @@ var OrcaAdapter = class _OrcaAdapter {
     const scoped = workspaceId && (this.orca.api.major > 1 || this.orca.api.minor >= 10);
     try {
       const listed = await this.orca.host.call("agents.list", scoped ? { workspaceId } : {});
-      const result = { agents: listed.agents.map((row) => row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId) }) };
-      if (scoped || !workspaceId) return result.agents;
+      const agents = listed.agents.map((row) => {
+        const chat = row.terminalId || !row.sessionId ? null : this.chatOf(row.sessionId);
+        return chat ? { ...row, terminalId: chat } : row;
+      });
+      if (scoped || !workspaceId) return agents;
       const focused = await this.focusedWorkspace().catch(() => null);
       const same = (a, b) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
-      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
+      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? agents : [];
     } catch {
       return [];
     }
+  }
+  /** The chat handle of an agent session: learned from a status event, else stored before the worker restarted. */
+  chatOf(sessionId) {
+    const known = this.chatsBySession.get(sessionId);
+    if (known) return known;
+    const stored = this.storedChat(sessionId);
+    if (stored) this.chatsBySession.set(sessionId, stored);
+    return stored;
   }
   /**
    * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
@@ -1376,7 +1392,7 @@ __export(prompt_exports, {
   verdictLine: () => verdictLine
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/util.js
+// node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -2232,7 +2248,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/core.js
+// node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -2350,7 +2366,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/errors.js
+// node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2465,7 +2481,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/parse.js
+// node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2613,7 +2629,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/regexes.js
+// node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2671,7 +2687,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/checks.js
+// node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2991,7 +3007,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/doc.js
+// node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -3032,14 +3048,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/versions.js
+// node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/schemas.js
+// node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4451,7 +4467,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/memoizer.js
+// node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4725,7 +4741,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/locales/en.js
+// node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4850,7 +4866,7 @@ function en_default() {
   };
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/registries.js
+// node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4898,7 +4914,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/api.js
+// node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5406,7 +5422,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
+// node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5936,7 +5952,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
+// node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6684,7 +6700,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/errors.js
+// node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6729,7 +6745,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/parse.js
+// node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6743,7 +6759,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -8934,6 +8950,12 @@ var Store = class {
       index.members[member.terminalId] = member;
     });
   }
+  patchMember(terminalId, patch) {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, ...patch };
+    });
+  }
   addLaunch(launch) {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;
@@ -9120,6 +9142,10 @@ function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team") {
   adapter.chatHome = (handle) => {
     const member = store.member(handle);
     return store.lead(handle)?.path ?? (member ? store.lead(member.leadTerminalId)?.path : null) ?? null;
+  };
+  adapter.storedChat = (sessionId) => {
+    const owner = store.leads().find((lead) => lead.agentSessionId === sessionId) ?? store.members().find((member) => member.agentSessionId === sessionId);
+    return owner && isChatHandle(owner.terminalId) ? owner.terminalId : null;
   };
 }
 async function leadContext(caller) {
@@ -9658,6 +9684,8 @@ async function onAgentStatus(payload) {
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
+  const stored = store.member(terminalId);
+  if (stored && payload.sessionId && stored.agentSessionId !== payload.sessionId) await store.patchMember(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : void 0;
   if (run && member) {

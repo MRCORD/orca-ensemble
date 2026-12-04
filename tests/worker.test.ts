@@ -3,8 +3,8 @@ import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
-import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
+import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
+import { advance, handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { Store, type LeadSession } from "../src/worker/store";
@@ -29,8 +29,8 @@ class FakeOrca extends OrcaAdapter {
   launched: { terminalId: string; agent: string; model?: string; prompt: string; surface: string }[] = [];
   sent: { terminalId: string; text: string }[] = [];
   private next = 1;
-  constructor() {
-    super(worker);
+  constructor(orca: OrcaWorker = worker) {
+    super(orca);
   }
   override async launch(input: { path: string; agent: string; model?: string; effort?: string; prompt: string; surface?: "chat" | "terminal" }) {
     const terminalId = `term_m${this.next++}`;
@@ -46,7 +46,7 @@ class FakeOrca extends OrcaAdapter {
   }
   /** Terminals that were closed: no agent row, not alive. */
   gone = new Set<string>();
-  override async listAgents() {
+  override async listAgents(_workspaceId?: string): Promise<AgentRow[]> {
     return [...this.agents.values()].filter((row) => !this.gone.has(row.terminalId ?? ""));
   }
   override async terminalAlive(terminalId?: string) {
@@ -833,5 +833,53 @@ describe("team members whose turn ends before their work does", () => {
     await turnEnds(writer);
     expect(member(runId, checker).state).toBe("failed");
     expect(member(runId, writer).state).toBe("working");
+  });
+});
+
+describe("chat members after the plugin's worker restarts", () => {
+  /** Orca's agent list, which outlives the worker: it names a chat only by its agent's session. */
+  let listed: AgentRow[] = [];
+  /** Orca whose agent list is the real adapter's reading of `agents.list`, scoped by workspace (host API 1.10). */
+  class ListingOrca extends FakeOrca {
+    constructor() {
+      super({ ...worker, api: { major: 1, minor: 10 }, host: { call: async <T,>(method: string) => (method === "agents.list" ? { agents: listed } : {}) as T, has: () => true } });
+    }
+    override listAgents(workspaceId?: string) {
+      return OrcaAdapter.prototype.listAgents.call(this, workspaceId);
+    }
+  }
+  const readTeam = async (session: LeadSession) => ({ team: session.team, source: "the test team" });
+  const chat = "structured-agent-session-orca-api";
+
+  it("finds an idle chat member in Orca's agent list, without a probe, and hands it an open task", { timeout: 30_000 }, async () => {
+    listed = [];
+    const before = new ListingOrca();
+    initCollaboration(before, store, readTeam, "/plugins/ensemble/bin/agent-team");
+    await store.setLead(lead("team"));
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setMember({ terminalId: chat, leadTerminalId: "lead1", role: "writer", agent: "codex", surface: "chat", title: "writer", createdAt: at });
+    let run = createRun({ id: "run_chat", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "t", rounds: 1, language: "en", now: at });
+    run = upsertMember(run, { role: "writer", agentId: chat, title: "writer", task: "" }, at);
+    await store.create(finishMember(run, chat, "completed", "Wrote the notes.", at));
+    // Orca's status event for the chat, as the worker gets it: a pane key and its agent's session.
+    const status = { paneKey: `${chat}:main`, workspaceId: "w", state: "done" as const, sessionId: "codex-session-1" };
+    before.noteStatus(status);
+    await onAgentStatus({ ...status, terminalId: chat });
+
+    // The worker restarts: a new adapter and a store read back from disk; Orca still lists the chat, idle.
+    listed = [{ terminalId: null, title: "writer", agent: "codex", state: "done", stateStartedAt: Date.now(), sessionId: "codex-session-1" }];
+    const restarted = new Store(store.dir);
+    await restarted.load();
+    const after = new ListingOrca();
+    initCollaboration(after, restarted, readTeam, "/plugins/ensemble/bin/agent-team");
+    const probe = vi.spyOn(after, "probeState");
+    expect((await after.listAgents("w")).map((row) => row.terminalId)).toEqual([chat]);
+
+    await restarted.mutate("run_chat", (current) => addTasks(current, [{ title: "Write the API notes", role: "writer" }], "lead", new Date().toISOString()).run);
+    await advance("run_chat");
+    expect(after.sent.map((entry) => entry.terminalId)).toEqual([chat]);
+    expect(after.sent[0]!.text).toContain("Write the API notes");
+    expect(restarted.get("run_chat")!.tasks[0]).toMatchObject({ state: "doing", owner: chat });
+    expect(probe).not.toHaveBeenCalled();
   });
 });

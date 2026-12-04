@@ -61,6 +61,8 @@ export interface MemberSession {
   orcaRunId?: string;
   /** The Orca task its dispatch is for: its `worker_done` names it. */
   orcaTaskId?: string;
+  /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
+  agentSessionId?: string;
   title: string;
   createdAt: string;
 }
@@ -285,6 +287,13 @@ export class Store {
   setMember(member: MemberSession): Promise<void> {
     return this.updateIndex((index) => {
       index.members[member.terminalId] = member;
+    });
+  }
+
+  patchMember(terminalId: string, patch: Partial<MemberSession>): Promise<void> {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, ...patch };
     });
   }
 

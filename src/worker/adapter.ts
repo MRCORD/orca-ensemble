@@ -142,6 +142,11 @@ export class OrcaAdapter {
   readonly agents = new Map<string, AgentRow & { workspaceId: string | null; workspaceListId?: string; at: number }>();
   /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
   private readonly chatsBySession = new Map<string, string>();
+  /**
+   * The chat an agent session belongs to by what the collaboration code stored, set by it: after a restart, a chat that
+   * sent no status event since is known only from that.
+   */
+  storedChat: (sessionId: string) => string | null = () => null;
   /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
   chatHome: (handle: string) => string | null = () => null;
   /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
@@ -269,14 +274,26 @@ export class OrcaAdapter {
     const scoped = workspaceId && (this.orca.api.major > 1 || this.orca.api.minor >= 10);
     try {
       const listed = await this.orca.host.call<{ agents: AgentRow[] }>("agents.list", scoped ? { workspaceId } : {});
-      const result = { agents: listed.agents.map((row) => (row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId)! })) };
-      if (scoped || !workspaceId) return result.agents;
+      const agents = listed.agents.map((row) => {
+        const chat = row.terminalId || !row.sessionId ? null : this.chatOf(row.sessionId);
+        return chat ? { ...row, terminalId: chat } : row;
+      });
+      if (scoped || !workspaceId) return agents;
       const focused = await this.focusedWorkspace().catch(() => null);
       const same = (a?: string | null, b?: string | null) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
-      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
+      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? agents : [];
     } catch {
       return [];
     }
+  }
+
+  /** The chat handle of an agent session: learned from a status event, else stored before the worker restarted. */
+  private chatOf(sessionId: string): string | null {
+    const known = this.chatsBySession.get(sessionId);
+    if (known) return known;
+    const stored = this.storedChat(sessionId);
+    if (stored) this.chatsBySession.set(sessionId, stored);
+    return stored;
   }
 
   /**
