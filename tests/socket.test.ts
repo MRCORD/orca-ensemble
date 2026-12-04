@@ -174,4 +174,29 @@ describe.skipIf(uid === undefined)("the commands", () => {
       server.close();
     }
   }, 60_000);
+
+  it("both commands print a reply far past a pipe's buffer in full before they exit", async () => {
+    const home = join(base, "home");
+    mkdirSync(home);
+    // 300 KB of text, read through a pipe as an agent's shell or `| jq` reads it; a pipe takes 64 KB at a time.
+    const big = Array.from({ length: 6000 }, (_, index) => `line ${index} ${"x".repeat(40)}`).join("\n");
+    const reply = JSON.stringify({ text: big, isError: false, data: { lines: big.split("\n") } });
+    for (const name of ["agent-team", "orca-ensemble"] as const) {
+      const root = join(base, name);
+      const run = await command(name, root);
+      const own = socketPath(root, process.platform, home);
+      expect(privateSocketFolder(own, uid, home)).toBeNull();
+      const server = await serve(own, () => reply);
+      try {
+        const env = { HOME: home, ORCA_TERMINAL_HANDLE: "term_x" };
+        expect(await run(name === "agent-team" ? ["status", "{}"] : ["sessions"], env)).toEqual({ code: 0, out: `${big}\n`, err: "" });
+        if (name === "orca-ensemble") {
+          const json = await run(["sessions", "--json"], env);
+          expect(JSON.parse(json.out)).toEqual({ ok: true, lines: big.split("\n") });
+        }
+      } finally {
+        server.close();
+      }
+    }
+  }, 60_000);
 });

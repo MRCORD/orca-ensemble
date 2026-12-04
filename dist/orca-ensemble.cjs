@@ -41,6 +41,17 @@ function socketOwner(path, uid = process.getuid?.()) {
   }
 }
 
+// src/cli/exit.ts
+function exitWhenWritten(code) {
+  let open = 2;
+  const done = () => {
+    open -= 1;
+    if (open === 0) process.exit(code);
+  };
+  process.stdout.write("", done);
+  process.stderr.write("", done);
+}
+
 // src/cli/orca-ensemble.ts
 function pluginRoot() {
   try {
@@ -163,11 +174,8 @@ async function main() {
 `);
   return answer.isError ? 1 : 0;
 }
-main().then(
-  (code) => process.exit(code),
-  (error) => {
-    process.stderr.write(`orca-ensemble: ${String(error)}
+main().then(exitWhenWritten, (error) => {
+  process.stderr.write(`orca-ensemble: ${String(error)}
 `);
-    process.exit(1);
-  }
-);
+  exitWhenWritten(1);
+});
