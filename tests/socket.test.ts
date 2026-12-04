@@ -1,14 +1,15 @@
 // The agent-team socket lives in a folder of this user's alone, and the commands connect only to a socket this user
 // owns: another local user can't stand in for the plugin (as they could at the /tmp path of versions before 0.5.9).
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { rootKey, socketOwner, socketPath } from "../src/shared/paths";
+import { dataDir, rootKey, socketOwner, socketPath, versionDataDir, versionSocketPath } from "../src/shared/paths";
 import { privateSocketFolder } from "../src/worker/listen";
+import { adoptVersionData, versionSockets } from "../src/worker/versions";
 
 const uid = process.getuid?.();
 let base: string;
@@ -39,6 +40,51 @@ describe("where the socket is", () => {
     expect(socketPath("/plugins/ensemble", "linux", "/home/me", 501)).toBe(`/home/me/.orca-ensemble/${key}.sock`);
     expect(socketPath("/plugins/ensemble", "linux", `/home/${"x".repeat(90)}`, 501)).toBe(`/tmp/orca-ensemble-501/${key}.sock`);
     expect(socketPath("/plugins/ensemble", "win32", "C:\\Users\\me")).toBe(`\\\\.\\pipe\\orca-ensemble-${key}`);
+  });
+});
+
+describe("an installed plugin's socket and state across updates", () => {
+  const version = (letter: string, install = "/plugins/mrcord.ensemble") => `${install}/${letter.repeat(64)}`;
+
+  it("belong to its install folder, the same for every version Orca installs there; a dev folder keeps its own", () => {
+    expect(socketPath(version("a"), "linux", "/home/me", 501)).toBe(socketPath(version("b"), "linux", "/home/me", 501));
+    expect(socketPath(version("a"), "linux", "/home/me", 501)).toBe(`/home/me/.orca-ensemble/${rootKey("/plugins/mrcord.ensemble")}.sock`);
+    expect(dataDir(version("a"), "linux", "/home/me")).toBe(dataDir(version("b"), "linux", "/home/me"));
+    expect(socketPath(`C:\\Orca\\Plugins\\mrcord.ensemble\\${"c".repeat(64)}`, "win32")).toBe(socketPath(`c:\\orca\\plugins\\mrcord.ensemble\\${"d".repeat(64)}`, "win32"));
+    // What a version before 0.5.15 used: its own folder's.
+    expect(versionSocketPath(version("a"), "linux", "/home/me", 501)).toBe(`/home/me/.orca-ensemble/${rootKey(version("a"))}.sock`);
+    expect(socketPath("/dev/ensemble", "linux", "/home/me", 501)).toBe(`/home/me/.orca-ensemble/${rootKey("/dev/ensemble")}.sock`);
+  });
+
+  it("takes over the newest state an earlier version kept under its own folder, once, as a copy, and serves its socket", () => {
+    const home = join(base, "home");
+    const install = join(base, "plugins", "mrcord.ensemble");
+    const [previous, earliest, current] = ["a", "b", "c"].map((letter) => version(letter, install)) as [string, string, string];
+    for (const folder of [previous, earliest, current]) mkdirSync(folder, { recursive: true });
+    const keep = (folder: string, index: object, at: number) => {
+      const dir = versionDataDir(folder, process.platform, home);
+      mkdirSync(join(dir, "runs"), { recursive: true });
+      writeFileSync(join(dir, "index.json"), JSON.stringify(index));
+      writeFileSync(join(dir, "runs", "R1.json"), JSON.stringify(index));
+      utimesSync(join(dir, "index.json"), at, at);
+    };
+    keep(earliest, { leads: { earliest: {} } }, 1_000);
+    keep(previous, { leads: { live: {} } }, 2_000);
+
+    expect(adoptVersionData(current, home)).toBe(versionDataDir(previous, process.platform, home));
+    const target = dataDir(current, process.platform, home);
+    expect(JSON.parse(readFileSync(join(target, "index.json"), "utf8"))).toEqual({ leads: { live: {} } });
+    expect(existsSync(join(target, "runs", "R1.json"))).toBe(true);
+    // A copy: the earlier version still has its own, and the install folder's state, once there, is never replaced.
+    expect(existsSync(join(versionDataDir(previous, process.platform, home), "index.json"))).toBe(true);
+    writeFileSync(join(target, "index.json"), '{"leads":{}}');
+    expect(adoptVersionData(current, home)).toBeNull();
+    expect(readFileSync(join(target, "index.json"), "utf8")).toBe('{"leads":{}}');
+
+    // The agents the earlier versions started still call their sockets.
+    expect(versionSockets(current, process.platform, home).sort()).toEqual([previous, earliest].map((folder) => versionSocketPath(folder, process.platform, home)).sort());
+    expect(adoptVersionData(join(base, "dev"), home)).toBeNull();
+    expect(versionSockets(join(base, "dev"), process.platform, home)).toEqual([]);
   });
 });
 
