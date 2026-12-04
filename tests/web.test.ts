@@ -88,18 +88,22 @@ describe("the browser report server", () => {
     expect(called).toEqual(["focus"]);
   });
 
-  it("sums a session's tasks by state and shows only an unconfirmed brief", () => {
-    const task = (state: "todo" | "doing" | "done" | "dropped") => ({ state }) as RunView["tasks"][number];
+  it("sums a session's tasks by state, shows only an unconfirmed brief, and leaves out paths and texts", () => {
+    const task = (state: "todo" | "doing" | "done" | "dropped") => ({ state, title: "SECRET task text" }) as RunView["tasks"][number];
     const lead = {
-      terminalId: "t1", teamTitle: "web", workspaceName: "app", state: "working", effective: "team", createdAt: "2026-12-04T14:00:00.000Z", runCount: 2,
+      terminalId: "t1", teamTitle: "web", workspaceName: "app", path: "/Users/someone/app", workspaceId: "p1::/Users/someone/app", state: "working", effective: "team", createdAt: "2026-12-04T14:00:00.000Z", runCount: 2,
+      team: { goal: "SECRET team goal" },
       members: [{ terminalId: "m1", role: "api", title: "api#1", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working" }],
-      pendingBrief: { brief: { title: "Dark mode" }, confirmed: false },
-      run: { id: "R1", title: "Dark mode", status: "active", round: 1, rounds: 2, updatedAt: "2026-12-04T14:05:00.000Z", tasks: [task("done"), task("done"), task("doing"), task("todo"), task("dropped")] },
+      pendingBrief: { brief: { title: "Dark mode", goal: "SECRET brief goal" }, confirmed: false },
+      run: { id: "R1", title: "Dark mode", status: "active", round: 1, rounds: 2, updatedAt: "2026-12-04T14:05:00.000Z", posts: [{ text: "SECRET post" }], tasks: [task("done"), task("done"), task("doing"), task("todo"), task("dropped")] },
     } as unknown as LeadView;
     const view = sessionOverview(lead);
     expect(view.run?.tasks).toEqual({ todo: 1, doing: 1, done: 2, dropped: 1 });
     expect(view.briefWaiting).toBe("Dark mode");
     expect(view.members).toEqual([{ role: "api", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working" }]);
+    const sent = JSON.stringify(view);
+    expect(sent).not.toContain("/Users/");
+    expect(sent).not.toContain("SECRET");
     expect(sessionOverview({ ...lead, pendingBrief: { ...lead.pendingBrief!, confirmed: true } }).briefWaiting).toBeNull();
   });
 

@@ -153,6 +153,9 @@ export function sessionOverview(lead: LeadView): SessionOverview {
   };
 }
 
+/** How long one overview read answers later callers. */
+const OVERVIEW_REUSE_MS = 2000;
+
 /** Writes the small file the run report opens on, in the lead's checkout, and returns its path there. */
 async function runReportFile(lead: LeadSession, runId: string): Promise<string> {
   const relative = `.agents/runs/${runId}.team-run.json`;
@@ -405,15 +408,26 @@ export function createApi(deps: ApiDeps) {
     }
   }
 
-  /** Every session that has not ended, newest first, for the browser overview. */
-  async function overview(): Promise<OverviewView> {
-    await store.load();
-    const workspaces = await adapter.listWorkspaces().catch(() => []);
-    await refreshStates(workspaces).catch(() => undefined);
-    await probeStates().catch(() => undefined);
-    const live = store.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
-    const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
-    return { sessions: leads.map(sessionOverview) };
+  /** Every session that has not ended, newest first, for the browser overview. Open overview tabs refresh on every
+   *  change and on a timer, and each read probes Orca's agents, so concurrent reads share one, kept for a moment. */
+  let overviewRead: { at: number; view: Promise<OverviewView> } | null = null;
+  function overview(): Promise<OverviewView> {
+    if (overviewRead && Date.now() - overviewRead.at < OVERVIEW_REUSE_MS) return overviewRead.view;
+    const view = (async () => {
+      await store.load();
+      const workspaces = await adapter.listWorkspaces().catch(() => []);
+      await refreshStates(workspaces).catch(() => undefined);
+      await probeStates().catch(() => undefined);
+      const live = store.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
+      const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
+      return { sessions: leads.map(sessionOverview) };
+    })();
+    overviewRead = { at: Date.now(), view };
+    // A failed read is not kept: the next caller tries again.
+    view.catch(() => {
+      if (overviewRead?.view === view) overviewRead = null;
+    });
+    return view;
   }
 
   /** Opens a file of the checkout at `root` in Orca (a team file opens in the team editor). */

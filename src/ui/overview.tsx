@@ -1,7 +1,7 @@
 // The overview of every live team session, for the browser view (`/<token>/`): one card per session with its team,
 // workspace, state, a brief waiting for the person, its run's progress and its members, each linking to the run's
 // report. It refreshes when the worker reports a change and every few seconds for the agents' live states.
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import type { OverviewView, SessionOverview } from "../shared/views";
 import { t } from "./i18n";
@@ -20,11 +20,17 @@ function App() {
   const [view, setView] = useState<OverviewView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const now = useNow(10_000);
+  const latest = useRef(0);
   const load = useCallback(() => {
+    // Only the newest read is shown: a slow answer must not replace a newer one.
+    const request = ++latest.current;
     call("overview", {}).then((next) => {
+      if (request !== latest.current) return;
       setView(next);
       setError(null);
-    }, (reason: unknown) => setError(String(reason)));
+    }, (reason: unknown) => {
+      if (request === latest.current) setError(String(reason));
+    });
   }, []);
   useEffect(() => {
     load();

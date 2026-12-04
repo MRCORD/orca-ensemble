@@ -11198,6 +11198,7 @@ function sessionOverview(lead) {
     runCount: lead.runCount
   };
 }
+var OVERVIEW_REUSE_MS = 2e3;
 async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
   await mkdir2(join8(lead.path, ".agents", "runs"), { recursive: true });
@@ -11421,14 +11422,23 @@ ${prompt}`, surface: "terminal" });
       return { ok: false, url, error: `The browser could not be opened: ${String(error2)}` };
     }
   }
-  async function overview() {
-    await store2.load();
-    const workspaces = await adapter.listWorkspaces().catch(() => []);
-    await refreshStates(workspaces).catch(() => void 0);
-    await probeStates().catch(() => void 0);
-    const live = store2.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
-    const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
-    return { sessions: leads.map(sessionOverview) };
+  let overviewRead = null;
+  function overview() {
+    if (overviewRead && Date.now() - overviewRead.at < OVERVIEW_REUSE_MS) return overviewRead.view;
+    const view = (async () => {
+      await store2.load();
+      const workspaces = await adapter.listWorkspaces().catch(() => []);
+      await refreshStates(workspaces).catch(() => void 0);
+      await probeStates().catch(() => void 0);
+      const live = store2.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
+      const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
+      return { sessions: leads.map(sessionOverview) };
+    })();
+    overviewRead = { at: Date.now(), view };
+    view.catch(() => {
+      if (overviewRead?.view === view) overviewRead = null;
+    });
+    return view;
   }
   async function openFileAt(root, file) {
     const workspaces = await adapter.listWorkspaces().catch(() => []);
