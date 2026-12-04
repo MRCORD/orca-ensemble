@@ -10926,7 +10926,7 @@ ${text2}`;
 
 // src/worker/teams.ts
 import { existsSync as existsSync2 } from "node:fs";
-import { appendFile, mkdir, readdir as readdir2, readFile as readFile4, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir, readdir as readdir2, readFile as readFile4, writeFile as writeFile2 } from "node:fs/promises";
 import { join as join6 } from "node:path";
 async function teamFiles(root) {
   const dir = join6(root, TEAMS_DIR);
@@ -10939,20 +10939,15 @@ async function teamFiles(root) {
   }
   return files;
 }
-async function ignoreLocally(root, entry) {
+async function ensureIgnored(root) {
   const ignore = join6(root, ".agents", ".gitignore");
-  const text2 = await readFile4(ignore, "utf8").catch(() => null);
-  if (text2 === null) await writeFile2(ignore, `# Ensemble plugin: run report links and preset edits are local; team files are shared.
-${entry}
-`).catch(() => void 0);
-  else if (!text2.split(/\r?\n/).some((line) => line.trim() === entry)) await appendFile(ignore, `${text2 === "" || text2.endsWith("\n") ? "" : "\n"}${entry}
-`).catch(() => void 0);
+  if (!existsSync2(ignore)) await writeFile2(ignore, "# Ensemble plugin: run report links and preset edits are local; team files are shared.\nruns/\n").catch(() => void 0);
 }
 async function saveTeamFile(root, team, file) {
   const checked = checkTeam(team);
   if (!checked.ok) throw new Error(checked.errors.join("\n"));
   await mkdir(join6(root, TEAMS_DIR), { recursive: true });
-  await ignoreLocally(root, "runs/");
+  await ensureIgnored(root);
   let relative = file;
   if (!relative) {
     const base = teamFileName(teamTitle(checked.team));
@@ -10973,6 +10968,16 @@ async function readPresets(orca2) {
 }
 async function writePresets(orca2, presets) {
   await orca2.storage.set(PRESETS_KEY, toJson(presets.map((preset) => PresetSchema.parse(preset))));
+}
+var presetQueue = Promise.resolve();
+function updatePresets(orca2, change) {
+  const next = presetQueue.catch(() => void 0).then(async () => {
+    const { presets, result } = change(await readPresets(orca2));
+    if (presets) await writePresets(orca2, presets);
+    return result;
+  });
+  presetQueue = next;
+  return next;
 }
 async function teamOfLead(orca2, lead) {
   const source = lead.source;
@@ -11146,16 +11151,18 @@ var OrcaModels = class {
 };
 
 // src/worker/preset-edits.ts
+import { createHash as createHash2 } from "node:crypto";
 import { watch } from "node:fs";
-import { mkdir as mkdir2, readFile as readFile5, rm, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir2, readdir as readdir3, readFile as readFile5, rm, writeFile as writeFile3 } from "node:fs/promises";
 import { join as join8 } from "node:path";
-var PRESET_EDIT_DIR = ".agents/presets";
-var ROOTS_KEY = "presetEditRoots";
+var PRESET_EDIT_DIR = ".agents/runs/presets";
+var STATE_KEY = "presetEdits";
 var presetEditFile = (id) => `${PRESET_EDIT_DIR}/${id}${TEAM_SUFFIX}`;
 function editable(team) {
   const { preset: _origin, ...plain } = team;
   return plain;
 }
+var digest = (text2) => createHash2("sha256").update(text2).digest("hex");
 var PresetEdits = class {
   /** `changed` tells the panels when a save updated a preset. */
   constructor(orca2, changed = () => void 0) {
@@ -11164,27 +11171,44 @@ var PresetEdits = class {
   }
   watchers = /* @__PURE__ */ new Map();
   timers = /* @__PURE__ */ new Map();
-  /** Writes the preset into `root` for the editor and follows that folder; returns the file, relative to `root`. */
+  /**
+   * Puts the preset in a file of `root` for the editor and follows that folder; returns the file, relative to `root`.
+   * A file the user changed since the plugin last wrote it is taken into the preset first and left as it is.
+   */
   async open(root, preset) {
     await mkdir2(join8(root, PRESET_EDIT_DIR), { recursive: true });
-    await ignoreLocally(root, "presets/");
+    await ensureIgnored(root);
     const file = presetEditFile(preset.id);
-    const text2 = serializeTeam(editable(preset.team));
-    if (await readFile5(join8(root, file), "utf8").catch(() => null) !== text2) await writeFile3(join8(root, file), text2);
+    const path = join8(root, file);
+    const existing = await readFile5(path, "utf8").catch(() => null);
+    if (existing !== null && digest(existing) !== (await this.state()).seen[path]) {
+      await this.sync(root, `${preset.id}${TEAM_SUFFIX}`);
+    } else {
+      const text2 = serializeTeam(editable(preset.team));
+      if (existing !== text2) await writeFile3(path, text2);
+      await this.save((current) => ({ ...current, seen: { ...current.seen, [path]: digest(text2) } }));
+    }
     this.follow(root);
-    const roots = await this.roots();
-    if (!roots.includes(root)) await this.orca.storage.set(ROOTS_KEY, [...roots, root]);
+    await this.save((current) => current.roots.includes(root) ? current : { ...current, roots: [...current.roots, root] });
     return file;
   }
-  /** Follows the folders remembered from earlier edits; a folder that is gone is dropped. */
+  /**
+   * Follows the folders remembered from earlier edits (a folder that is gone is dropped), and takes what was saved in
+   * them while no worker was watching.
+   */
   async restore() {
-    const kept = [];
-    for (const root of await this.roots()) if (this.follow(root)) kept.push(root);
-    await this.orca.storage.set(ROOTS_KEY, kept).catch(() => void 0);
+    const kept = (await this.state()).roots.filter((root) => this.follow(root));
+    await this.save((current) => ({ ...current, roots: kept }));
+    for (const root of kept) {
+      const names = await readdir3(join8(root, PRESET_EDIT_DIR)).catch(() => []);
+      for (const name2 of names.filter((entry) => entry.endsWith(TEAM_SUFFIX))) await this.sync(root, name2).catch(() => false);
+    }
   }
   /** Removes a deleted preset's edit files, so a later save can't bring it back. */
   async forget(id) {
-    for (const root of await this.roots()) await rm(join8(root, presetEditFile(id)), { force: true }).catch(() => void 0);
+    const { roots } = await this.state();
+    for (const root of roots) await rm(join8(root, presetEditFile(id)), { force: true }).catch(() => void 0);
+    await this.save((current) => ({ ...current, seen: Object.fromEntries(Object.entries(current.seen).filter(([path]) => !roots.some((root) => path === join8(root, presetEditFile(id))))) }));
   }
   close() {
     for (const watcher of this.watchers.values()) watcher.close();
@@ -11192,9 +11216,18 @@ var PresetEdits = class {
     this.watchers.clear();
     this.timers.clear();
   }
-  async roots() {
-    const value = await this.orca.storage.get(ROOTS_KEY).catch(() => null);
-    return Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : [];
+  async state() {
+    const value = await this.orca.storage.get(STATE_KEY).catch(() => null);
+    const roots = Array.isArray(value?.roots) ? value.roots.filter((entry) => typeof entry === "string") : [];
+    const seen = value?.seen && typeof value.seen === "object" ? Object.fromEntries(Object.entries(value.seen).filter((entry) => typeof entry[1] === "string")) : {};
+    return { roots, seen };
+  }
+  /** Changes the remembered state from what storage holds now, one change at a time. */
+  saving = Promise.resolve();
+  save(change) {
+    const next = this.saving.catch(() => void 0).then(async () => this.orca.storage.set(STATE_KEY, change(await this.state())));
+    this.saving = next;
+    return next;
   }
   /** Watches the folder (not the file: editors save by replacing it); false when it isn't there. */
   follow(root) {
@@ -11221,23 +11254,35 @@ var PresetEdits = class {
       void this.sync(root, name2).catch(() => void 0);
     }, 300));
   }
-  /** Takes a saved edit file into its preset when the team is valid, the preset still exists, and its name is free. */
+  /**
+   * Takes a saved edit file into its preset, by its id: once per content, when the team is valid and the preset still
+   * exists. An emptied name keeps the preset's; a name another preset has keeps the preset's too, and the user is told,
+   * so a name still finds one preset. Returns whether the preset changed.
+   */
   async sync(root, name2) {
     const id = name2.slice(0, -TEAM_SUFFIX.length);
-    const text2 = await readFile5(join8(root, PRESET_EDIT_DIR, name2), "utf8").catch(() => null);
+    const path = join8(root, PRESET_EDIT_DIR, name2);
+    const text2 = await readFile5(path, "utf8").catch(() => null);
     if (text2 === null) return false;
+    const hash = digest(text2);
+    if ((await this.state()).seen[path] === hash) return false;
     const parsed = parseTeam(text2);
     if (!parsed.ok) return false;
-    const list = await readPresets(this.orca);
-    const current = list.find((preset) => preset.id === id);
-    if (!current) return false;
-    const title = parsed.team.name.trim() || teamTitle(current.team);
-    if (list.some((preset) => preset.id !== id && teamTitle(preset.team).toLowerCase() === title.toLowerCase())) return false;
-    const team = { ...editable(parsed.team), name: title };
-    if (serializeTeam(team) === serializeTeam(editable(current.team))) return false;
-    await writePresets(this.orca, list.map((preset) => preset.id === id ? { ...preset, team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : preset));
-    this.changed();
-    return true;
+    const outcome = await updatePresets(this.orca, (list) => {
+      const current = list.find((preset) => preset.id === id);
+      if (!current) return { presets: null, result: { written: false, taken: false } };
+      const wanted = parsed.team.name.trim();
+      const taken = !!wanted && list.some((preset) => preset.id !== id && teamTitle(preset.team).toLowerCase() === wanted.toLowerCase());
+      const team = { ...editable(parsed.team), name: wanted && !taken ? wanted : teamTitle(current.team) };
+      const same = serializeTeam(team) === serializeTeam(editable(current.team));
+      return { presets: same ? null : list.map((preset) => preset.id === id ? { ...preset, team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : preset), result: { written: !same, taken } };
+    });
+    await this.save((current) => ({ ...current, seen: { ...current.seen, [path]: hash } }));
+    if (outcome.taken) {
+      await this.orca.host.call("notifications.show", { title: "Preset name taken", body: `Another preset is already named "${parsed.team.name.trim()}", so the preset kept its name. The rest of the edit was saved.` }).catch(() => void 0);
+    }
+    if (outcome.written) this.changed();
+    return outcome.written;
   }
 };
 
@@ -11356,7 +11401,7 @@ var OVERVIEW_REUSE_MS = 2e3;
 async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
   await mkdir3(join9(lead.path, ".agents", "runs"), { recursive: true });
-  await ignoreLocally(lead.path, "runs/");
+  await ensureIgnored(lead.path);
   await writeFile4(join9(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
   return relative;
 }
@@ -11672,21 +11717,20 @@ ${prompt}`, focus: false });
     savePreset: async ({ preset }) => {
       const checked = checkTeam(preset.team);
       if (!checked.ok) return { ok: false, errors: checked.errors };
-      const list = await readPresets(orca2);
-      const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
-      const entry = { id, team: checked.team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-      await writePresets(orca2, list.some((item) => item.id === id) ? list.map((item) => item.id === id ? entry : item) : [...list, entry]);
-      return { ok: true, id };
+      return updatePresets(orca2, (list) => {
+        const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
+        const entry = { id, team: checked.team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        return { presets: list.some((item) => item.id === id) ? list.map((item) => item.id === id ? entry : item) : [...list, entry], result: { ok: true, id } };
+      });
     },
     renamePreset: async ({ id, name: name2 }) => {
       const title = name2.trim();
       if (!title) return { ok: false, error: "empty" };
-      const list = await readPresets(orca2);
-      const preset = list.find((item) => item.id === id);
-      if (!preset) return { ok: false, error: "missing" };
-      if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { ok: false, error: "taken" };
-      await writePresets(orca2, list.map((item) => item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : item));
-      return { ok: true };
+      return updatePresets(orca2, (list) => {
+        if (!list.some((item) => item.id === id)) return { presets: null, result: { ok: false, error: "missing" } };
+        if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { presets: null, result: { ok: false, error: "taken" } };
+        return { presets: list.map((item) => item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : item), result: { ok: true } };
+      });
     },
     /** Opens a preset in the team editor, through a file in the checkout at `root`; saving it updates the preset. */
     editPreset: async ({ id, root }) => {
@@ -11698,7 +11742,7 @@ ${prompt}`, focus: false });
       return opened.ok ? { ok: true, file } : { ok: false, error: opened.error ?? "Orca could not open the preset." };
     },
     deletePreset: async ({ id }) => {
-      await writePresets(orca2, (await readPresets(orca2)).filter((item) => item.id !== id));
+      await updatePresets(orca2, (list) => ({ presets: list.filter((item) => item.id !== id), result: void 0 }));
       await presetEdits.forget(id);
       return { ok: true };
     }

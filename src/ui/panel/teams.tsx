@@ -28,6 +28,7 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
   const [planName, setPlanName] = useState("");
   const [planning, setPlanning] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; name: string; error: string | null } | null>(null);
+  const [editError, setEditError] = useState<{ id: string; error: string } | null>(null);
   useEffect(load, [state.presets.length]);
   const rename = (id: string, value: string) => {
     void call("renamePreset", { id, name: value }).then((result) => {
@@ -44,7 +45,8 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
   };
   const editPreset = (id: string) => {
     if (!root) return;
-    void call("editPreset", { id, root }).then((result) => setError(result.ok ? null : result.error), (reason: unknown) => setError(String(reason)));
+    setEditError(null);
+    void call("editPreset", { id, root }).then((result) => { if (!result.ok) setEditError({ id, error: result.error }); }, (reason: unknown) => setEditError({ id, error: String(reason) }));
   };
   const create = (presetId?: string, title?: string) => {
     if (!root) return;
@@ -158,13 +160,14 @@ export function TeamsTab({ state, refresh }: { state: AppState; refresh(): void 
                 <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>×</Button>
               </div>
             ) : (
-              <div className="row">
+              <div className="row wrap">
                 {root ? <Button size="sm" icon="external" title={t("app.teams.editHint")} onClick={() => editPreset(preset.id)}>{t("app.teams.edit")}</Button> : null}
                 {root ? <Button size="sm" icon="copy" disabled={busy} onClick={() => create(preset.id, teamTitle(preset.team))}>{t("app.teams.saveToProject")}</Button> : null}
                 <Button size="sm" variant="ghost" icon="edit" title={t("app.teams.rename")} onClick={() => setRenaming({ id: preset.id, name: teamTitle(preset.team), error: null })} />
                 <Button size="sm" variant="ghost" icon="trash" title={t("app.teams.delete")} onClick={() => setConfirming(preset.id)} />
               </div>
             )}
+            {editError?.id === preset.id ? <span className="tiny bad">{editError.error}</span> : null}
           </div>
         )) : <span className="small muted">{t("app.teams.noPresets")}</span>}
       </div>

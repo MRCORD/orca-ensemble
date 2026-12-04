@@ -1,6 +1,6 @@
 // Teams: files in the project (`.agents/teams/*.team.json`) and presets in the plugin's storage.
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { toJson } from "../shared/json";
 import { checkTeam, parseTeam, PresetSchema, serializeTeam, teamFileName, teamTitle, TEAM_SUFFIX, TEAMS_DIR, type Preset, type Team } from "../shared/team";
@@ -28,12 +28,13 @@ export async function teamFiles(root: string): Promise<TeamFile[]> {
   return files;
 }
 
-/** Keeps `.agents/<entry>` out of git: run report links and preset edit files are local; team files are shared. */
-export async function ignoreLocally(root: string, entry: "runs/" | "presets/"): Promise<void> {
+/**
+ * Keeps run report links and preset edit files (both under `.agents/runs/`) out of git, by writing `.agents/.gitignore`
+ * when the checkout has none; an existing one, which the project may track, is left alone. Team files are shared.
+ */
+export async function ensureIgnored(root: string): Promise<void> {
   const ignore = join(root, ".agents", ".gitignore");
-  const text = await readFile(ignore, "utf8").catch(() => null);
-  if (text === null) await writeFile(ignore, `# Ensemble plugin: run report links and preset edits are local; team files are shared.\n${entry}\n`).catch(() => undefined);
-  else if (!text.split(/\r?\n/).some((line) => line.trim() === entry)) await appendFile(ignore, `${text === "" || text.endsWith("\n") ? "" : "\n"}${entry}\n`).catch(() => undefined);
+  if (!existsSync(ignore)) await writeFile(ignore, "# Ensemble plugin: run report links and preset edits are local; team files are shared.\nruns/\n").catch(() => undefined);
 }
 
 /** Writes a team into a checkout; a new file gets a name from the team's title. Returns the relative path. */
@@ -41,7 +42,7 @@ export async function saveTeamFile(root: string, team: Team, file?: string): Pro
   const checked = checkTeam(team);
   if (!checked.ok) throw new Error(checked.errors.join("\n"));
   await mkdir(join(root, TEAMS_DIR), { recursive: true });
-  await ignoreLocally(root, "runs/");
+  await ensureIgnored(root);
   let relative = file;
   if (!relative) {
     const base = teamFileName(teamTitle(checked.team));
@@ -67,6 +68,23 @@ export async function readPresets(orca: OrcaWorker): Promise<Preset[]> {
 
 export async function writePresets(orca: OrcaWorker, presets: readonly Preset[]): Promise<void> {
   await orca.storage.set(PRESETS_KEY, toJson(presets.map((preset) => PresetSchema.parse(preset))));
+}
+
+/** Preset changes waiting their turn: each one reads the list it changes inside the queue, so none overwrites another. */
+let presetQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Changes the presets one change at a time: `change` gets the stored list and returns the list to store (null: no
+ * write) and what the caller gets back. Every preset write goes through here (the panel, the CLI, an editor's save).
+ */
+export function updatePresets<T>(orca: OrcaWorker, change: (list: Preset[]) => { presets: Preset[] | null; result: T }): Promise<T> {
+  const next = presetQueue.catch(() => undefined).then(async () => {
+    const { presets, result } = change(await readPresets(orca));
+    if (presets) await writePresets(orca, presets);
+    return result;
+  });
+  presetQueue = next;
+  return next;
 }
 
 /** A lead's team: its file read again (so edits apply), its preset, else the copy taken when it started. */
