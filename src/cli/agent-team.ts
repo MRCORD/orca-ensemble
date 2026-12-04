@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { callerHandle } from "../shared/agents";
 import { jsonInputProblem } from "../shared/json";
 import { socketOwner, socketPath } from "../shared/paths";
+import { exitWhenWritten } from "./exit";
 import { runOrca } from "./orca-cli";
 
 function pluginRoot(): string {
@@ -171,4 +172,4 @@ function send(path: string, request: unknown): Promise<Outcome> {
   });
 }
 
-void main().then((code) => process.exit(code));
+void main().then(exitWhenWritten);

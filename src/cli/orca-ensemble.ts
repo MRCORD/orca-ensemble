@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { socketOwner, socketPath } from "../shared/paths";
+import { exitWhenWritten } from "./exit";
 
 function pluginRoot(): string | null {
   try {
@@ -137,10 +138,7 @@ async function main(): Promise<number> {
   return answer.isError ? 1 : 0;
 }
 
-main().then(
-  (code) => process.exit(code),
-  (error) => {
-    process.stderr.write(`orca-ensemble: ${String(error)}\n`);
-    process.exit(1);
-  },
-);
+main().then(exitWhenWritten, (error) => {
+  process.stderr.write(`orca-ensemble: ${String(error)}\n`);
+  exitWhenWritten(1);
+});

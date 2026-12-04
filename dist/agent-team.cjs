@@ -76,6 +76,17 @@ function commandLineTooLong(error, os = process.platform) {
   return os === "win32" && error?.code === "ENAMETOOLONG" ? "The prompt is too long for a Windows command line (about 32,000 characters at most); shorten it." : null;
 }
 
+// src/cli/exit.ts
+function exitWhenWritten(code) {
+  let open = 2;
+  const done = () => {
+    open -= 1;
+    if (open === 0) process.exit(code);
+  };
+  process.stdout.write("", done);
+  process.stderr.write("", done);
+}
+
 // src/cli/orca-cli.ts
 var import_node_child_process = require("node:child_process");
 var import_node_fs2 = require("node:fs");
@@ -260,4 +271,4 @@ function send(path, request) {
     socket.on("error", () => void 0);
   });
 }
-void main().then((code) => process.exit(code));
+void main().then(exitWhenWritten);
