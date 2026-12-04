@@ -19,6 +19,7 @@ import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, privateSocketFolder } from "./listen";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
+import { adoptVersionData, versionSockets } from "./versions";
 import { browserHandler, openInBrowser, startWebServer } from "./web";
 
 const pluginRoot = (() => {
@@ -36,6 +37,13 @@ const debugStatus = false;
 
 export default async function activate(orca: OrcaWorker): Promise<void> {
   const adapter = new OrcaAdapter(orca);
+  // The sessions and runs an earlier version kept under its own folder, once (see versions.ts).
+  try {
+    const adopted = adoptVersionData(pluginRoot);
+    if (adopted) orca.log(`${PLUGIN_MESSAGE_PREFIX} took over the sessions and runs in ${adopted}`);
+  } catch (error) {
+    orca.log(`${PLUGIN_MESSAGE_PREFIX} could not take over an earlier version's sessions: ${String(error)}`);
+  }
   const store = new Store(dataDir(pluginRoot));
   await store.load();
   initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), join(pluginRoot, "bin", "agent-team"));
@@ -166,13 +174,16 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     return locale.startsWith("zh") ? "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
   });
 
-  // ----- The agents' `agent-team` command
-  const server = serveShim(socketPath(pluginRoot), (request, caller) => {
-    // `orca-ensemble`, from any shell: the panel's actions, for other agents and people.
-    if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text) => adapter.send(id, text), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
-    if (request.terminalId) noteAgentWorking(request.terminalId);
-    return handleShim(request, caller);
-  }, (message) => orca.log(message));
+  // ----- The agents' `agent-team` command: on the plugin's socket, and on the sockets earlier versions served, which
+  // the agents they started still call.
+  const servers = [socketPath(pluginRoot), ...versionSockets(pluginRoot)].map((path) =>
+    serveShim(path, (request, caller) => {
+      // `orca-ensemble`, from any shell: the panel's actions, for other agents and people.
+      if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text) => adapter.send(id, text), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
+      if (request.terminalId) noteAgentWorking(request.terminalId);
+      return handleShim(request, caller);
+    }, (message) => orca.log(message)),
+  );
   try {
     writeCurrent(homedir(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
@@ -197,7 +208,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   deactivateHandlers.push(() => {
     stopSweep();
     clearInterval(liveness);
-    server.close();
+    for (const server of servers) server.close();
     web.close();
     removeCurrent(homedir(), process.pid);
   });

@@ -1,11 +1,12 @@
 // Where the plugin keeps its state and how it reaches the agents' shell command. The worker and the `agent-team` command
-// derive the same socket and data folder from the plugin folder, so they find each other without configuration.
+// derive the same socket and data folder from the plugin folder, so they find each other without configuration. An
+// installed plugin's are those of its install folder, so they outlive an update (see installFolder).
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
 
-/** A short stable id for a plugin folder: a dev folder and an installed copy keep separate state. */
+/** A short stable id for a plugin folder: a dev folder and an installed plugin keep separate state. */
 export function rootKey(pluginRoot: string): string {
   return createHash("sha256").update(pluginRoot).digest("hex").slice(0, 12);
 }
@@ -18,6 +19,19 @@ function folderKey(pluginRoot: string, os: NodeJS.Platform): string {
   return rootKey(os === "win32" ? pluginRoot.toLowerCase() : pluginRoot);
 }
 
+/** The folder Orca installs one version of a plugin in: named after the version's content hash. */
+export const VERSION_FOLDER = /^[0-9a-f]{64}$/;
+
+/**
+ * The folder the plugin's state belongs to. Orca installs each version in a folder of its own, named after its content
+ * hash, inside the plugin's install folder: the state belongs to that install folder, so an update keeps the sessions
+ * and the socket running agents call. Any other folder (a dev folder) is its own.
+ */
+export function installFolder(pluginRoot: string): string {
+  const match = pluginRoot.match(/^(.+?)[\\/]+([0-9a-f]{64})[\\/]*$/);
+  return match ? match[1]! : pluginRoot;
+}
+
 /** The longest Unix socket path the plugin uses as it is: macOS caps them at 104 bytes, Linux at 108. */
 const SOCKET_MAX = 100;
 
@@ -28,7 +42,15 @@ const SOCKET_MAX = 100;
  * makes and checks is this user's alone. On Windows a named pipe, which is what Node serves a local socket as there.
  */
 export function socketPath(pluginRoot: string, os: NodeJS.Platform = process.platform, home: string = homedir(), uid: number | undefined = process.getuid?.()): string {
-  const key = folderKey(pluginRoot, os);
+  return socketAt(folderKey(installFolder(pluginRoot), os), os, home, uid);
+}
+
+/** The socket a version before 0.5.15 served, keyed by its own version folder: agents it started still call it. */
+export function versionSocketPath(versionFolder: string, os: NodeJS.Platform = process.platform, home: string = homedir(), uid: number | undefined = process.getuid?.()): string {
+  return socketAt(folderKey(versionFolder, os), os, home, uid);
+}
+
+function socketAt(key: string, os: NodeJS.Platform, home: string, uid: number | undefined): string {
   if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key}`;
   const own = posix.join(home, ".orca-ensemble", `${key}.sock`);
   return Buffer.byteLength(own) <= SOCKET_MAX ? own : `/tmp/orca-ensemble-${uid ?? "user"}/${key}.sock`;
@@ -87,8 +109,13 @@ export function isWslPath(path: string | null | undefined): boolean {
 }
 
 /** The plugin's state: sessions, runs, the agents' instruction files. */
-export function dataDir(pluginRoot: string, os: NodeJS.Platform = process.platform): string {
-  return join(homedir(), ".orca-ensemble", folderKey(pluginRoot, os));
+export function dataDir(pluginRoot: string, os: NodeJS.Platform = process.platform, home: string = homedir()): string {
+  return join(home, ".orca-ensemble", folderKey(installFolder(pluginRoot), os));
+}
+
+/** Where a version before 0.5.15 kept its state: under its own version folder. */
+export function versionDataDir(versionFolder: string, os: NodeJS.Platform = process.platform, home: string = homedir()): string {
+  return join(home, ".orca-ensemble", folderKey(versionFolder, os));
 }
 
 /** Environment the plugin gives every agent Orca launches, so `agent-team` works in its shell. */

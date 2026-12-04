@@ -17,9 +17,15 @@ function rootKey(pluginRoot2) {
 function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
+function installFolder(pluginRoot2) {
+  const match = pluginRoot2.match(/^(.+?)[\\/]+([0-9a-f]{64})[\\/]*$/);
+  return match ? match[1] : pluginRoot2;
+}
 var SOCKET_MAX = 100;
 function socketPath(pluginRoot2, os = process.platform, home = (0, import_node_os.homedir)(), uid = process.getuid?.()) {
-  const key = folderKey(pluginRoot2, os);
+  return socketAt(folderKey(installFolder(pluginRoot2), os), os, home, uid);
+}
+function socketAt(key, os, home, uid) {
   if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key}`;
   const own = import_node_path.posix.join(home, ".orca-ensemble", `${key}.sock`);
   return Buffer.byteLength(own) <= SOCKET_MAX ? own : `/tmp/orca-ensemble-${uid ?? "user"}/${key}.sock`;

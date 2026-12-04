@@ -8,8 +8,8 @@ var __export = (target, all) => {
 // src/worker/main.ts
 import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
-import { homedir as homedir5 } from "node:os";
-import { dirname as dirname5, join as join10 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { dirname as dirname5, join as join11 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -88,9 +88,19 @@ function rootKey(pluginRoot2) {
 function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
+var VERSION_FOLDER = /^[0-9a-f]{64}$/;
+function installFolder(pluginRoot2) {
+  const match = pluginRoot2.match(/^(.+?)[\\/]+([0-9a-f]{64})[\\/]*$/);
+  return match ? match[1] : pluginRoot2;
+}
 var SOCKET_MAX = 100;
 function socketPath(pluginRoot2, os = process.platform, home2 = homedir(), uid = process.getuid?.()) {
-  const key2 = folderKey(pluginRoot2, os);
+  return socketAt(folderKey(installFolder(pluginRoot2), os), os, home2, uid);
+}
+function versionSocketPath(versionFolder, os = process.platform, home2 = homedir(), uid = process.getuid?.()) {
+  return socketAt(folderKey(versionFolder, os), os, home2, uid);
+}
+function socketAt(key2, os, home2, uid) {
   if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key2}`;
   const own2 = posix.join(home2, ".orca-ensemble", `${key2}.sock`);
   return Buffer.byteLength(own2) <= SOCKET_MAX ? own2 : `/tmp/orca-ensemble-${uid ?? "user"}/${key2}.sock`;
@@ -108,8 +118,11 @@ function baseName(path, os = process.platform) {
 function isWslPath(path) {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
-function dataDir(pluginRoot2, os = process.platform) {
-  return join(homedir(), ".orca-ensemble", folderKey(pluginRoot2, os));
+function dataDir(pluginRoot2, os = process.platform, home2 = homedir()) {
+  return join(home2, ".orca-ensemble", folderKey(installFolder(pluginRoot2), os));
+}
+function versionDataDir(versionFolder, os = process.platform, home2 = homedir()) {
+  return join(home2, ".orca-ensemble", folderKey(versionFolder, os));
 }
 var ENV = {
   socket: "AGENT_TEAM_SOCKET",
@@ -12216,6 +12229,33 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
   server.listen(path);
 }
 
+// src/worker/versions.ts
+import { cpSync, existsSync as existsSync4, readdirSync, statSync as statSync2 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join10 } from "node:path";
+function versionFolders(pluginRoot2) {
+  const install = installFolder(pluginRoot2);
+  if (install === pluginRoot2) return [];
+  try {
+    return readdirSync(install).filter((name2) => VERSION_FOLDER.test(name2)).map((name2) => join10(install, name2));
+  } catch {
+    return [];
+  }
+}
+function adoptVersionData(pluginRoot2, home2 = homedir5(), os = process.platform) {
+  const target = dataDir(pluginRoot2, os, home2);
+  if (existsSync4(join10(target, "index.json"))) return null;
+  const modified = (dir) => statSync2(join10(dir, "index.json")).mtimeMs;
+  const newest = versionFolders(pluginRoot2).map((folder) => versionDataDir(folder, os, home2)).filter((dir) => dir !== target && existsSync4(join10(dir, "index.json"))).sort((a, b) => modified(b) - modified(a))[0];
+  if (!newest) return null;
+  cpSync(newest, target, { recursive: true });
+  return newest;
+}
+function versionSockets(pluginRoot2, os = process.platform, home2 = homedir5(), uid = process.getuid?.()) {
+  const own2 = socketPath(pluginRoot2, os, home2, uid);
+  return versionFolders(pluginRoot2).filter((folder) => folder !== pluginRoot2).map((folder) => versionSocketPath(folder, os, home2, uid)).filter((path) => path !== own2);
+}
+
 // src/worker/web.ts
 import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -12385,18 +12425,24 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
 var pluginRoot = (() => {
   const here = dirname5(fileURLToPath(import.meta.url));
   try {
-    return realpathSync2(join10(here, ".."));
+    return realpathSync2(join11(here, ".."));
   } catch {
-    return join10(here, "..");
+    return join11(here, "..");
   }
 })();
 var locale = "en";
 var debugStatus = false;
 async function activate(orca2) {
   const adapter = new OrcaAdapter(orca2);
+  try {
+    const adopted = adoptVersionData(pluginRoot);
+    if (adopted) orca2.log(`${PLUGIN_MESSAGE_PREFIX} took over the sessions and runs in ${adopted}`);
+  } catch (error2) {
+    orca2.log(`${PLUGIN_MESSAGE_PREFIX} could not take over an earlier version's sessions: ${String(error2)}`);
+  }
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join10(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join11(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found beside Orca, so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -12405,8 +12451,8 @@ async function activate(orca2) {
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
   const web = startWebServer({
-    reportHtml: join10(pluginRoot, "dist", "run-report.html"),
-    overviewHtml: join10(pluginRoot, "dist", "overview.html"),
+    reportHtml: join11(pluginRoot, "dist", "run-report.html"),
+    overviewHtml: join11(pluginRoot, "dist", "overview.html"),
     handler: (name2) => browserHandler(api, name2),
     log: (message) => orca2.log(message)
   });
@@ -12493,7 +12539,7 @@ async function activate(orca2) {
   orca2.commands.register("ensemble.installCommand", async () => {
     const zh = locale.startsWith("zh");
     try {
-      const path = installClientCommand(homedir5());
+      const path = installClientCommand(homedir6());
       return zh ? `已安装 ${path}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。` : `Installed ${path}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
     } catch (error2) {
       return zh ? `安装失败：${String(error2)}` : `Could not install the command: ${String(error2)}`;
@@ -12503,13 +12549,15 @@ async function activate(orca2) {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => void 0);
     return locale.startsWith("zh") ? "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
   });
-  const server = serveShim(socketPath(pluginRoot), (request, caller) => {
-    if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text2) => adapter.send(id, text2), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
-    if (request.terminalId) noteAgentWorking(request.terminalId);
-    return handleShim(request, caller);
-  }, (message) => orca2.log(message));
+  const servers = [socketPath(pluginRoot), ...versionSockets(pluginRoot)].map(
+    (path) => serveShim(path, (request, caller) => {
+      if (request.client) return handleClient(request, { api, lastReply: lastMessage, send: (id, text2) => adapter.send(id, text2), state: (id) => adapter.stateOf(id), workspaces: () => adapter.listWorkspaces() });
+      if (request.terminalId) noteAgentWorking(request.terminalId);
+      return handleShim(request, caller);
+    }, (message) => orca2.log(message))
+  );
   try {
-    writeCurrent(homedir5(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
+    writeCurrent(homedir6(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
   }
   const stopSweep = startSweep();
@@ -12528,9 +12576,9 @@ async function activate(orca2) {
   deactivateHandlers.push(() => {
     stopSweep();
     clearInterval(liveness);
-    server.close();
+    for (const server of servers) server.close();
     web.close();
-    removeCurrent(homedir5(), process.pid);
+    removeCurrent(homedir6(), process.pid);
   });
 }
 var deactivateHandlers = [];
