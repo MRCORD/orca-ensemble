@@ -1,7 +1,12 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Api } from "../src/worker/api";
+import type { OrcaAdapter, OrcaWorker } from "../src/worker/adapter";
+import { createApi, type Api } from "../src/worker/api";
 import { handleClient, parseArgs, type ClientDeps } from "../src/worker/client";
 import type { LeadView, ProjectView, StartInput } from "../src/shared/views";
+import type { Store } from "../src/worker/store";
 
 const team = { version: 1 as const, name: "web", goal: "", mode: "auto" as const, lead: { agent: "claude", model: undefined, effort: undefined }, roles: [], candidates: [] };
 
@@ -213,6 +218,102 @@ describe("talking to a session", () => {
     expect((await run("projects")).text).toContain("team docs (.agents/teams/docs.team.json) · delegation");
     expect((await run("help")).text).toContain("orca-ensemble start <path>");
     expect((await run("nonsense")).isError).toBe(true);
+  });
+});
+
+describe("saving presets from a team file", () => {
+  /** The plugin's preset API over an Orca storage in memory, and a command run from a project folder. */
+  const setup = () => {
+    const storage = new Map<string, unknown>();
+    const orca = { storage: { get: async (key: string) => storage.get(key) ?? null, set: async (key: string, value: unknown) => void storage.set(key, value) } } as unknown as OrcaWorker;
+    const api = createApi({ adapter: { orca } as unknown as OrcaAdapter, store: null as unknown as Store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    const dir = mkdtempSync(join(tmpdir(), "ens-presets-"));
+    const deps = { api, lastReply: async () => null, send: async () => false, state: () => null, workspaces: async () => [] } as unknown as ClientDeps;
+    const run = (command: string, ...args: string[]) => handleClient({ command, input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: dir, client: true }, deps);
+    const write = (name: string, team: unknown) => writeFileSync(join(dir, name), JSON.stringify(team));
+    return { api, dir, run, write };
+  };
+  const fileTeam = {
+    version: 1,
+    name: "web",
+    mode: "team",
+    lead: { agent: "claude", model: "opus" },
+    roles: [{ name: "api", agent: "codex", model: "gpt-5.5", folders: ["server"], instructions: "Owns the API." }],
+    candidates: [{ name: "fast", agent: "claude", model: "haiku", notes: "Small edits." }],
+    preset: { id: "p-old", name: "old" },
+  };
+
+  it("saves a valid team file, relative to the folder the command ran in or absolute, without the preset it came from", async () => {
+    const { api, dir, run, write } = setup();
+    write("web.team.json", fileTeam);
+    const saved = await run("presets", "save", "web.team.json");
+    expect(saved.isError).toBe(false);
+    expect(saved.text).toMatch(/^Saved the preset "web" \(p-[0-9a-f]{8}\)\./);
+    const [preset] = await api.presets();
+    expect(preset!.team).toMatchObject({ name: "web", mode: "team", roles: [{ name: "api", folders: ["server"] }], candidates: [{ name: "fast" }] });
+    expect(preset!.team.preset).toBeUndefined();
+    // An unnamed team is named after its file; --name names it otherwise.
+    write("docs.team.json", { ...fileTeam, name: "" });
+    expect((await run("presets", "save", join(dir, "docs.team.json"))).text).toContain('Saved the preset "docs"');
+    expect((await run("presets", "save", "docs.team.json", "--name", "Docs crew")).text).toContain('Saved the preset "Docs crew"');
+    expect((await api.presets()).map((entry) => entry.team.name)).toEqual(["web", "docs", "Docs crew"]);
+  });
+
+  it("leaves out the fixed roles with --no-roles, and refuses a team that has nothing left", async () => {
+    const { api, run, write } = setup();
+    write("web.team.json", fileTeam);
+    const saved = await run("presets", "save", "web.team.json", "--no-roles", "--name", "Web pool");
+    expect(saved.text).toContain('Saved the preset "Web pool"');
+    expect(saved.text).toContain("without its 1 fixed role");
+    expect((await api.presets())[0]!.team).toMatchObject({ roles: [], candidates: [{ name: "fast" }] });
+    write("roles.team.json", { ...fileTeam, name: "roles only", candidates: [] });
+    const refused = await run("presets", "save", "roles.team.json", "--no-roles");
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("a team needs at least one role or one candidate member");
+    expect(await api.presets()).toHaveLength(1);
+  });
+
+  it("updates the preset of the same name, in any case, instead of adding a second", async () => {
+    const { api, run, write } = setup();
+    write("web.team.json", fileTeam);
+    await run("presets", "save", "web.team.json");
+    const [first] = await api.presets();
+    write("web.team.json", { ...fileTeam, name: "WEB", mode: "delegation" });
+    const updated = await run("presets", "save", "web.team.json");
+    expect(updated.text).toContain(`Updated the preset "WEB" (${first!.id})`);
+    expect((updated.data as { preset: { updated: boolean } }).preset.updated).toBe(true);
+    const presets = await api.presets();
+    expect(presets.map((entry) => [entry.id, entry.team.name, entry.team.mode])).toEqual([[first!.id, "WEB", "delegation"]]);
+  });
+
+  it("refuses an invalid or unreadable file with the schema's errors, and saves nothing", async () => {
+    const { api, dir, run, write } = setup();
+    write("bad.team.json", { ...fileTeam, lead: { model: "opus" }, mode: "solo" });
+    const bad = await run("presets", "save", "bad.team.json");
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain(`${join(dir, "bad.team.json")} is not a valid team file:`);
+    expect(bad.text).toContain("  - mode:");
+    expect(bad.text).toContain("  - lead.agent:");
+    write("twice.team.json", { ...fileTeam, roles: [fileTeam.roles[0], fileTeam.roles[0]] });
+    expect((await run("presets", "save", "twice.team.json")).text).toContain('  - roles.1.name: duplicate role name "api"');
+    writeFileSync(join(dir, "broken.team.json"), "{ not json");
+    expect((await run("presets", "save", "broken.team.json")).text).toContain("team file is not valid JSON");
+    expect((await run("presets", "save", "missing.team.json")).text).toContain("Can't read the team file");
+    expect((await run("presets", "save")).text).toContain("Usage");
+    expect(await api.presets()).toEqual([]);
+  });
+
+  it("deletes a preset named in full or by id, never by a start of its name", async () => {
+    const { api, run, write } = setup();
+    write("web.team.json", fileTeam);
+    await run("presets", "save", "web.team.json");
+    await run("presets", "save", "web.team.json", "--name", "Web pool");
+    const pool = (await api.presets()).find((entry) => entry.team.name === "Web pool")!;
+    expect((await run("presets", "rm", "we")).text).toContain('No preset "we" (name it in full, or by id)');
+    expect((await run("presets", "rm", "WEB")).text).toContain('Deleted the preset "web"');
+    expect((await run("presets", "rm", pool.id)).text).toContain(`Deleted the preset "Web pool" (${pool.id})`);
+    expect(await api.presets()).toEqual([]);
+    expect((await run("presets", "drop", "x")).isError).toBe(true);
   });
 });
 

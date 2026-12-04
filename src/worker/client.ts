@@ -3,9 +3,11 @@
 // with a request, waits for the lead, confirms a brief, talks to the lead and reads the run. The panel's own actions
 // do the work, so a session started here is the same as one started in the panel.
 import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { isPromptLanguage, isTeamMode, TEAM_MODES, type TeamMode } from "../shared/modes";
-import { teamTitle } from "../shared/team";
+import { parseTeam, teamTitle } from "../shared/team";
 import type { LeadView, ProjectView, RunDetail, StartInput } from "../shared/views";
 import type { Api } from "./api";
 
@@ -25,8 +27,8 @@ export interface ClientDeps {
 
 type Args = { words: string[]; flags: Record<string, string | true> };
 
-/** Flags that take a value: `--team web`. The rest (`--open`, `--all`, `--wait`) are switches. */
-const VALUED: ReadonlySet<string> = new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+/** Flags that take a value: `--team web`. The rest (`--open`, `--all`, `--wait`, `--no-roles`) are switches. */
+const VALUED: ReadonlySet<string> = new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name"]);
 
 /** The command line after the command: `--name value`, `--name=value`, `--flag`, and the rest as words. */
 export function parseArgs(input: unknown): Args {
@@ -63,6 +65,11 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
 
   ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
   ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]
+                                                 Save a .team.json as a preset, checked as the team editor checks
+                                                 it; a preset of that name is updated. --no-roles leaves out the
+                                                 fixed roles (their folders belong to one project)
+  ${CLIENT_BIN} presets rm <name|id>             Delete a preset, named in full or by id
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
@@ -103,7 +110,7 @@ function pickPreset<P extends PresetEntry>(presets: P[], given: string): P | str
   if (exact) return exact;
   const starts = presets.filter((entry) => teamTitle(entry.team as never).toLowerCase().startsWith(key));
   if (starts.length === 1) return starts[0]!;
-  const names = presets.map((entry) => `"${teamTitle(entry.team as never)}"`).join(", ") || "none yet (save one from the team editor)";
+  const names = presets.map((entry) => `"${teamTitle(entry.team as never)}"`).join(", ") || `none yet (save one from the team editor, or with \`${CLIENT_BIN} presets save\`)`;
   return starts.length ? `"${given}" matches ${starts.length} presets: ${starts.map((entry) => `"${teamTitle(entry.team as never)}"`).join(", ")}.` : `No preset "${given}". Presets: ${names}.`;
 }
 
@@ -263,6 +270,48 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     }
   };
 
+  /** `presets save`: a team file, checked as the team editor checks it, kept as a preset; the preset of its name is updated. */
+  const savePresetFile = async (given: string) => {
+    if (!given) return fail(`Usage: ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]`);
+    if (flags.name !== undefined && !text(flags.name)) return fail("--name takes the preset's name.");
+    // Read by the worker, relative to the folder the command ran in.
+    const file = resolve(request.cwd, expand(given));
+    let source: string;
+    try {
+      source = await readFile(file, "utf8");
+    } catch (error) {
+      return fail(`Can't read the team file ${file}: ${(error as Error).message}`);
+    }
+    const parsed = parseTeam(source);
+    if (!parsed.ok) return fail([`${file} is not a valid team file:`, ...parsed.errors.map((error) => `  - ${error}`)].join("\n"));
+    // As the editor's "Save as preset": without the preset the file was made from.
+    const { preset: _origin, ...team } = parsed.team;
+    const name = text(flags.name) ?? teamTitle(parsed.team, file);
+    const dropped = flags["no-roles"] ? team.roles.length : 0;
+    const kept = { ...team, name, roles: dropped ? [] : team.roles };
+    const existing = (await api.presets()).find((entry) => teamTitle(entry.team).toLowerCase() === name.toLowerCase());
+    const saved = await api.savePreset({ preset: { ...(existing ? { id: existing.id } : {}), team: kept } });
+    if (!saved.ok) return fail([`The preset "${name}" was not saved:`, ...saved.errors.map((error) => `  - ${error}`)].join("\n"));
+    return ok(
+      [
+        `${existing ? "Updated" : "Saved"} the preset "${name}" (${saved.id})${dropped ? `, without its ${dropped} fixed role${dropped === 1 ? "" : "s"}` : ""}.`,
+        `Start it in any project: \`${CLIENT_BIN} start <path> --preset "${name}" <request>\``,
+      ],
+      { preset: { id: saved.id, name, updated: !!existing, roles: kept.roles.length, candidates: kept.candidates.length } },
+    );
+  };
+
+  /** `presets rm`: deletes the preset named in full or by id; sessions started from it keep their copy of the team. */
+  const removePreset = async (given: string) => {
+    if (!given) return fail(`Usage: ${CLIENT_BIN} presets rm <name|id>`);
+    const presets = await api.presets();
+    const found = presets.find((entry) => entry.id === given) ?? presets.find((entry) => teamTitle(entry.team).toLowerCase() === given.toLowerCase());
+    if (!found) return fail(`No preset "${given}" (name it in full, or by id). Presets: ${presets.map((entry) => `"${teamTitle(entry.team)}" (${entry.id})`).join(", ") || "none"}.`);
+    await api.deletePreset({ id: found.id });
+    const name = teamTitle(found.team);
+    return ok([`Deleted the preset "${name}" (${found.id}). Sessions started from it keep their copy of the team.`], { deleted: { id: found.id, name } });
+  };
+
   switch (command) {
     case "":
     case "help":
@@ -283,8 +332,12 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     }
 
     case "presets": {
+      const [action, ...rest] = words;
+      if (action === "save") return savePresetFile(rest.join(" ").trim());
+      if (action === "rm") return removePreset(rest.join(" ").trim());
+      if (action) return fail(`Unknown presets command "${action}": use \`${CLIENT_BIN} presets\`, \`presets save <team file>\` or \`presets rm <name|id>\`.`);
       const { presets } = await api.state();
-      return ok(presets.length ? presets.map(presetLine) : ["No presets yet. Save a team as a preset from the team editor."], {
+      return ok(presets.length ? presets.map(presetLine) : [`No presets yet. Save a team as a preset from the team editor, or with \`${CLIENT_BIN} presets save <team file>\`.`], {
         presets: presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode, lead: preset.team.lead, roles: preset.team.roles.map((role) => ({ name: role.name, agent: role.agent, model: role.model })), candidates: preset.team.candidates.map((entry) => ({ name: entry.name, agent: entry.agent, model: entry.model })) })),
       });
     }

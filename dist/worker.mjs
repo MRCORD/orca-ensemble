@@ -358,7 +358,7 @@ var OrcaAdapter = class _OrcaAdapter {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       try {
         execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
           let parsed = null;
@@ -366,7 +366,7 @@ var OrcaAdapter = class _OrcaAdapter {
             parsed = JSON.parse(stdout);
           } catch {
           }
-          if (parsed?.ok) return resolve(parsed.result);
+          if (parsed?.ok) return resolve2(parsed.result);
           const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
           reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
         });
@@ -384,8 +384,8 @@ var OrcaAdapter = class _OrcaAdapter {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
     const run = cliCommand(cli, args, this.profilePath);
-    return new Promise((resolve, reject) => {
-      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
+    return new Promise((resolve2, reject) => {
+      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve2(String(stdout)));
     });
   }
   // ----- Agents and terminals
@@ -646,8 +646,8 @@ var OrcaAdapter = class _OrcaAdapter {
     let models = agent === "omp" ? await this.ompModelSelectors() : null;
     if (models === null) {
       const run = listModelsCommand(agent);
-      models = await new Promise((resolve) => {
-        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
+      models = await new Promise((resolve2) => {
+        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve2(error2 && !stdout ? [] : parsePiModels(String(stdout))));
       });
     }
     this.modelLists.set(agent, { at: Date.now(), models });
@@ -656,8 +656,8 @@ var OrcaAdapter = class _OrcaAdapter {
   /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
   ompModelSelectors() {
     const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
-    return new Promise((resolve) => {
-      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
+    return new Promise((resolve2) => {
+      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve2(error2 ? null : parseOmpModels(String(stdout))));
     });
   }
   /** pi's models as `provider/id`. */
@@ -4486,7 +4486,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve) {
+function isRecursive(inst, stack, resolve2) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -4496,7 +4496,7 @@ function isRecursive(inst, stack, resolve) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve);
+      const answer = isRecursive(child, stack, resolve2);
       if (answer > result)
         result = answer;
     }
@@ -4507,7 +4507,7 @@ function isRecursive(inst, stack, resolve) {
       const desc = Object.getOwnPropertyDescriptor(sh, key2);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -4571,7 +4571,7 @@ function isRecursive(inst, stack, resolve) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -9115,11 +9115,11 @@ var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var ok = (text2, structuredContent) => ({ text: text2, ...structuredContent === void 0 ? {} : { structuredContent } });
 var fail = (text2) => ({ isError: true, text: text2 });
 var key = (value) => value.trim().toLowerCase();
-var sleep = (ms, signal) => new Promise((resolve) => {
-  const timer = setTimeout(resolve, ms);
+var sleep = (ms, signal) => new Promise((resolve2) => {
+  const timer = setTimeout(resolve2, ms);
   signal?.addEventListener("abort", () => {
     clearTimeout(timer);
-    resolve();
+    resolve2();
   }, { once: true });
 });
 function defineTool(tool) {
@@ -11034,7 +11034,7 @@ function runtimeOf(profile, trusted = socketTrusted, os = process.platform) {
   return { endpoint: local.endpoint, token: meta2.authToken };
 }
 function readCatalog(runtime, params, timeoutMs) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     const id = randomUUID();
     const socket = createConnection(runtime.endpoint);
     let buffer = "";
@@ -11045,7 +11045,7 @@ function readCatalog(runtime, params, timeoutMs) {
       clearTimeout(timer);
       socket.destroy();
       if (error2) reject(error2);
-      else resolve(value);
+      else resolve2(value);
     };
     const timer = setTimeout(() => finish(new Error("Orca did not answer in time.")), timeoutMs);
     socket.setEncoding("utf8");
@@ -11571,8 +11571,10 @@ ${prompt}`, focus: false });
 
 // src/worker/client.ts
 import { realpathSync } from "node:fs";
+import { readFile as readFile5 } from "node:fs/promises";
+import { resolve } from "node:path";
 var CLIENT_BIN = "orca-ensemble";
-var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name"]);
 function parseArgs(input) {
   const raw = input;
   const list = Array.isArray(raw?.args) ? raw.args.filter((item) => typeof item === "string") : typeof raw?.text === "string" ? [raw.text] : [];
@@ -11604,6 +11606,11 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
 
   ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
   ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]
+                                                 Save a .team.json as a preset, checked as the team editor checks
+                                                 it; a preset of that name is updated. --no-roles leaves out the
+                                                 fixed roles (their folders belong to one project)
+  ${CLIENT_BIN} presets rm <name|id>             Delete a preset, named in full or by id
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
@@ -11640,7 +11647,7 @@ function pickPreset(presets, given) {
   if (exact) return exact;
   const starts = presets.filter((entry) => teamTitle(entry.team).toLowerCase().startsWith(key2));
   if (starts.length === 1) return starts[0];
-  const names = presets.map((entry) => `"${teamTitle(entry.team)}"`).join(", ") || "none yet (save one from the team editor)";
+  const names = presets.map((entry) => `"${teamTitle(entry.team)}"`).join(", ") || `none yet (save one from the team editor, or with \`${CLIENT_BIN} presets save\`)`;
   return starts.length ? `"${given}" matches ${starts.length} presets: ${starts.map((entry) => `"${teamTitle(entry.team)}"`).join(", ")}.` : `No preset "${given}". Presets: ${names}.`;
 }
 var presetLine = (preset) => {
@@ -11724,7 +11731,7 @@ function reportLines(run) {
 }
 async function handleClient(request, deps) {
   const { api } = deps;
-  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
   const now2 = deps.now ?? Date.now;
   const command = request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
@@ -11769,6 +11776,42 @@ async function handleClient(request, deps) {
       await sleep2(2e3);
     }
   };
+  const savePresetFile = async (given) => {
+    if (!given) return fail2(`Usage: ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]`);
+    if (flags.name !== void 0 && !text(flags.name)) return fail2("--name takes the preset's name.");
+    const file = resolve(request.cwd, expand(given));
+    let source;
+    try {
+      source = await readFile5(file, "utf8");
+    } catch (error2) {
+      return fail2(`Can't read the team file ${file}: ${error2.message}`);
+    }
+    const parsed = parseTeam(source);
+    if (!parsed.ok) return fail2([`${file} is not a valid team file:`, ...parsed.errors.map((error2) => `  - ${error2}`)].join("\n"));
+    const { preset: _origin, ...team } = parsed.team;
+    const name2 = text(flags.name) ?? teamTitle(parsed.team, file);
+    const dropped = flags["no-roles"] ? team.roles.length : 0;
+    const kept = { ...team, name: name2, roles: dropped ? [] : team.roles };
+    const existing = (await api.presets()).find((entry) => teamTitle(entry.team).toLowerCase() === name2.toLowerCase());
+    const saved = await api.savePreset({ preset: { ...existing ? { id: existing.id } : {}, team: kept } });
+    if (!saved.ok) return fail2([`The preset "${name2}" was not saved:`, ...saved.errors.map((error2) => `  - ${error2}`)].join("\n"));
+    return ok2(
+      [
+        `${existing ? "Updated" : "Saved"} the preset "${name2}" (${saved.id})${dropped ? `, without its ${dropped} fixed role${dropped === 1 ? "" : "s"}` : ""}.`,
+        `Start it in any project: \`${CLIENT_BIN} start <path> --preset "${name2}" <request>\``
+      ],
+      { preset: { id: saved.id, name: name2, updated: !!existing, roles: kept.roles.length, candidates: kept.candidates.length } }
+    );
+  };
+  const removePreset = async (given) => {
+    if (!given) return fail2(`Usage: ${CLIENT_BIN} presets rm <name|id>`);
+    const presets = await api.presets();
+    const found = presets.find((entry) => entry.id === given) ?? presets.find((entry) => teamTitle(entry.team).toLowerCase() === given.toLowerCase());
+    if (!found) return fail2(`No preset "${given}" (name it in full, or by id). Presets: ${presets.map((entry) => `"${teamTitle(entry.team)}" (${entry.id})`).join(", ") || "none"}.`);
+    await api.deletePreset({ id: found.id });
+    const name2 = teamTitle(found.team);
+    return ok2([`Deleted the preset "${name2}" (${found.id}). Sessions started from it keep their copy of the team.`], { deleted: { id: found.id, name: name2 } });
+  };
   switch (command) {
     case "":
     case "help":
@@ -11787,8 +11830,12 @@ async function handleClient(request, deps) {
       return ok2(lines.length ? lines : ["Orca has no projects yet."], { projects: state.projects, presets: state.presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode })) });
     }
     case "presets": {
+      const [action, ...rest] = words;
+      if (action === "save") return savePresetFile(rest.join(" ").trim());
+      if (action === "rm") return removePreset(rest.join(" ").trim());
+      if (action) return fail2(`Unknown presets command "${action}": use \`${CLIENT_BIN} presets\`, \`presets save <team file>\` or \`presets rm <name|id>\`.`);
       const { presets } = await api.state();
-      return ok2(presets.length ? presets.map(presetLine) : ["No presets yet. Save a team as a preset from the team editor."], {
+      return ok2(presets.length ? presets.map(presetLine) : [`No presets yet. Save a team as a preset from the team editor, or with \`${CLIENT_BIN} presets save <team file>\`.`], {
         presets: presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode, lead: preset.team.lead, roles: preset.team.roles.map((role) => ({ name: role.name, agent: role.agent, model: role.model })), candidates: preset.team.candidates.map((entry) => ({ name: entry.name, agent: entry.agent, model: entry.model })) }))
       });
     }
@@ -12172,7 +12219,7 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
 // src/worker/web.ts
 import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile as readFile5 } from "node:fs/promises";
+import { readFile as readFile6 } from "node:fs/promises";
 import { createServer } from "node:http";
 var BROWSER_CALLS = { overview: true, runDetail: true, focus: true };
 function browserHandler(api, name2) {
@@ -12182,7 +12229,7 @@ function browserHandler(api, name2) {
 }
 function openInBrowser(url, platform2 = process.platform) {
   const [command, args] = platform2 === "darwin" ? ["open", [url]] : platform2 === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  return new Promise((resolve, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve()));
+  return new Promise((resolve2, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve2()));
 }
 var MAX_BODY = 1024 * 1024;
 function frameShim(base, runId) {
@@ -12274,11 +12321,11 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
         response.writeHead(308, { location: `${base}/`, ...BASE_HEADERS });
         return void response.end();
       }
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]);
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
       response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
@@ -12304,11 +12351,11 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
     return send(response, 404, "text/plain; charset=utf-8", "Not found.");
   }
   server.on("error", (error2) => deps.log(`browser report: ${String(error2)}`));
-  const ready = new Promise((resolve, reject) => {
+  const ready = new Promise((resolve2, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       port = server.address().port;
-      resolve();
+      resolve2();
     });
   });
   ready.catch(() => void 0);
@@ -12551,14 +12598,14 @@ function serveShim(path, handle, log) {
         const twoWay = (live.protocol ?? 1) >= 2 && !!live.terminalId;
         const caller = twoWay ? {
           handle: live.terminalId,
-          exec: (args, timeoutMs = 12e4) => new Promise((resolve, reject) => {
+          exec: (args, timeoutMs = 12e4) => new Promise((resolve2, reject) => {
             if (closed) return reject(new Error("The agent-team command went away."));
             const id = next++;
             const timer = setTimeout(() => {
               pending.delete(id);
               reject(new Error(`orca ${args.slice(0, 2).join(" ")} timed out in the agent's shell`));
             }, timeoutMs + 5e3);
-            pending.set(id, { resolve, reject, timer });
+            pending.set(id, { resolve: resolve2, reject, timer });
             const message = { kind: "exec", id, args, timeoutMs };
             socket.write(JSON.stringify(message) + "\n");
           })
