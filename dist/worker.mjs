@@ -11182,6 +11182,22 @@ async function leadView(deps, lead) {
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length
   };
 }
+function sessionOverview(lead) {
+  const tasks = { todo: 0, doing: 0, done: 0, dropped: 0 };
+  for (const task of lead.run?.tasks ?? []) tasks[task.state] += 1;
+  return {
+    terminalId: lead.terminalId,
+    teamTitle: lead.teamTitle,
+    workspaceName: lead.workspaceName,
+    state: lead.state,
+    mode: lead.effective,
+    createdAt: lead.createdAt,
+    briefWaiting: lead.pendingBrief && !lead.pendingBrief.confirmed ? lead.pendingBrief.brief.title : null,
+    members: lead.members.map((member) => ({ role: member.role, agent: member.agent, ...member.model ? { model: member.model } : {}, state: member.state })),
+    run: lead.run ? { id: lead.run.id, title: lead.run.title, status: lead.run.status, round: lead.run.round, rounds: lead.run.rounds, updatedAt: lead.run.updatedAt, tasks } : null,
+    runCount: lead.runCount
+  };
+}
 async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
   await mkdir2(join8(lead.path, ".agents", "runs"), { recursive: true });
@@ -11393,10 +11409,10 @@ ${prompt}`, surface: "terminal" });
     }
     return { ok: false, error: "Orca could not open the run report." };
   }
-  async function openReportInBrowser(input) {
-    if (!store2.get(input.runId)) return { ok: false, error: "The run was not found." };
-    const url = deps.browser?.reportUrl(input.runId);
-    if (!url) return { ok: false, error: "The browser report is not available yet; try again in a moment." };
+  async function openInBrowser2(input) {
+    if (input.runId !== void 0 && !store2.get(input.runId)) return { ok: false, error: "The run was not found." };
+    const url = deps.browser?.url(input.runId);
+    if (!url) return { ok: false, error: "The browser view is not available yet; try again in a moment." };
     if (input.open === false) return { ok: true, url };
     try {
       await deps.browser.open(url);
@@ -11404,6 +11420,15 @@ ${prompt}`, surface: "terminal" });
     } catch (error2) {
       return { ok: false, url, error: `The browser could not be opened: ${String(error2)}` };
     }
+  }
+  async function overview() {
+    await store2.load();
+    const workspaces = await adapter.listWorkspaces().catch(() => []);
+    await refreshStates(workspaces).catch(() => void 0);
+    await probeStates().catch(() => void 0);
+    const live = store2.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
+    const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
+    return { sessions: leads.map(sessionOverview) };
   }
   async function openFileAt(root, file) {
     const workspaces = await adapter.listWorkspaces().catch(() => []);
@@ -11454,7 +11479,8 @@ ${prompt}`, focus: false });
     setMode,
     confirmBrief,
     openReport,
-    openReportInBrowser,
+    openInBrowser: openInBrowser2,
+    overview,
     start,
     adopt,
     focus: async ({ terminalId }) => {
@@ -11549,7 +11575,8 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
       --language zh|en            the agents' language (default: the team's, else Orca's)
       --worktree <name>           run in a new worktree of the project instead of <path> itself
       --wait [seconds]            then wait as \`wait\` does
-  ${CLIENT_BIN} sessions                         Team sessions and their state
+  ${CLIENT_BIN} sessions [--browser]             Team sessions and their state; --browser opens the live overview of all
+                                                 of them in a tab of your default browser
   ${CLIENT_BIN} status <lead>                    A session: mode, run, members, pending brief, the lead's last reply
   ${CLIENT_BIN} wait <lead> [--timeout seconds]  Wait until the lead stops working (default 540 s): it replied,
                                                  a brief waits for confirmation, or it needs a permission
@@ -11730,7 +11757,13 @@ async function handleClient(request, deps) {
     case "sessions": {
       const list = await leads();
       const shown2 = flags.all ? list : list.filter((entry) => !entry.ended);
-      return ok2(shown2.length ? shown2.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: shown2 });
+      const lines = shown2.length ? shown2.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."];
+      if (flags.browser) {
+        const opened = await api.openInBrowser({});
+        if (!opened.ok) return fail2(opened.error ?? "The overview could not be opened in the browser.");
+        return ok2([...lines, "", `Opened in the browser: ${opened.url}`], { sessions: shown2, url: opened.url });
+      }
+      return ok2(lines, { sessions: shown2 });
     }
     case "start": {
       const [where, ...rest] = words;
@@ -11828,7 +11861,7 @@ async function handleClient(request, deps) {
       if (!run) return fail2(typeof found === "string" ? found : `No run ${runId}.`);
       if (flags.open) await api.openReport({ runId: run.id });
       if (flags.browser) {
-        const opened = await api.openReportInBrowser({ runId: run.id });
+        const opened = await api.openInBrowser({ runId: run.id });
         if (!opened.ok) return fail2(opened.error ?? "The report could not be opened in the browser.");
         return ok2([...reportLines(run), "", `Opened in the browser: ${opened.url}`], { run, url: opened.url });
       }
@@ -12103,7 +12136,7 @@ import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile as readFile5 } from "node:fs/promises";
 import { createServer } from "node:http";
-var BROWSER_CALLS = { runDetail: true, focus: true };
+var BROWSER_CALLS = { overview: true, runDetail: true, focus: true };
 function browserHandler(api, name2) {
   if (!Object.hasOwn(BROWSER_CALLS, name2)) return void 0;
   const handler = api[name2];
@@ -12115,7 +12148,7 @@ function openInBrowser(url, platform2 = process.platform) {
 }
 var MAX_BODY = 1024 * 1024;
 function frameShim(base, runId) {
-  const link = JSON.stringify({ agentTeamRun: runId });
+  const link = runId === null ? "" : JSON.stringify({ agentTeamRun: runId });
   return `<script>(() => {
   const base = ${JSON.stringify(base)};
   const listeners = new Map();
@@ -12156,9 +12189,9 @@ function frameShim(base, runId) {
   });
 })();</script>`;
 }
-function reportPage(html, base, runId) {
+function framePage(html, base, runId) {
   const at = html.indexOf("<script>");
-  if (at < 0) throw new Error("The run report page has no script.");
+  if (at < 0) throw new Error("The page has no script.");
   return html.slice(0, at) + frameShim(base, runId) + html.slice(at);
 }
 function sameToken(given, token) {
@@ -12198,10 +12231,16 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
     const [given, kind, ...rest] = url.pathname.split("/").filter(Boolean);
     if (!given || !sameToken(given, token)) return send(response, 404, "text/plain; charset=utf-8", "Not found.");
     const base = `/${token}`;
+    if (request.method === "GET" && kind === void 0) {
+      if (!url.pathname.endsWith("/")) {
+        response.writeHead(308, { location: `${base}/`, ...BASE_HEADERS });
+        return void response.end();
+      }
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
+    }
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]);
-      const html = await readFile5(deps.reportHtml, "utf8");
-      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
       response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
@@ -12241,7 +12280,7 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
   ping.unref?.();
   return {
     ready,
-    reportUrl: (runId) => port === null ? null : `http://127.0.0.1:${port}/${token}/report/${encodeURIComponent(runId)}`,
+    url: (runId) => port === null ? null : `http://127.0.0.1:${port}/${token}/${runId === void 0 ? "" : `report/${encodeURIComponent(runId)}`}`,
     post(event, data) {
       const line = `data: ${JSON.stringify({ event, data })}
 
@@ -12282,10 +12321,11 @@ async function activate(orca2) {
   };
   const web = startWebServer({
     reportHtml: join10(pluginRoot, "dist", "run-report.html"),
+    overviewHtml: join10(pluginRoot, "dist", "overview.html"),
     handler: (name2) => browserHandler(api, name2),
     log: (message) => orca2.log(message)
   });
-  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { reportUrl: web.reportUrl, open: (url) => openInBrowser(url) } });
+  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) } });
   for (const [name2, handler] of Object.entries(api)) {
     orca2.panels.handle(`api.${name2}`, async (input) => {
       if (input && typeof input.locale === "string") locale = input.locale;

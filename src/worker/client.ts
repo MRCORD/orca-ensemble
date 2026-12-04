@@ -72,7 +72,8 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
       --language zh|en            the agents' language (default: the team's, else Orca's)
       --worktree <name>           run in a new worktree of the project instead of <path> itself
       --wait [seconds]            then wait as \`wait\` does
-  ${CLIENT_BIN} sessions                         Team sessions and their state
+  ${CLIENT_BIN} sessions [--browser]             Team sessions and their state; --browser opens the live overview of all
+                                                 of them in a tab of your default browser
   ${CLIENT_BIN} status <lead>                    A session: mode, run, members, pending brief, the lead's last reply
   ${CLIENT_BIN} wait <lead> [--timeout seconds]  Wait until the lead stops working (default 540 s): it replied,
                                                  a brief waits for confirmation, or it needs a permission
@@ -291,7 +292,13 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     case "sessions": {
       const list = await leads();
       const shown = flags.all ? list : list.filter((entry) => !entry.ended);
-      return ok(shown.length ? shown.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: shown });
+      const lines = shown.length ? shown.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."];
+      if (flags.browser) {
+        const opened = await api.openInBrowser({});
+        if (!opened.ok) return fail(opened.error ?? "The overview could not be opened in the browser.");
+        return ok([...lines, "", `Opened in the browser: ${opened.url}`], { sessions: shown, url: opened.url });
+      }
+      return ok(lines, { sessions: shown });
     }
 
     case "start": {
@@ -398,7 +405,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       if (!run) return fail(typeof found === "string" ? found : `No run ${runId}.`);
       if (flags.open) await api.openReport({ runId: run.id });
       if (flags.browser) {
-        const opened = await api.openReportInBrowser({ runId: run.id });
+        const opened = await api.openInBrowser({ runId: run.id });
         if (!opened.ok) return fail(opened.error ?? "The report could not be opened in the browser.");
         return ok([...reportLines(run), "", `Opened in the browser: ${opened.url}`], { run, url: opened.url });
       }

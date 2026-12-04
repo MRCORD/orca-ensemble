@@ -163,7 +163,7 @@ function RunSection({ lead }: { lead: LeadView }) {
       <div className="row between">
         <div className="row" style={{ "--gap": "6px" } as CSSProperties}>
           <Button icon="external" size="sm" onClick={() => void call("openReport", { runId: run.id })}>{t("app.openReport")}</Button>
-          <Button icon="external" size="sm" variant="ghost" onClick={() => void call("openReportInBrowser", { runId: run.id }).then((result) => { if (!result.ok) console.warn("[ensemble] browser report:", result.error); }, (error) => console.warn("[ensemble] browser report:", error))}>{t("app.openInBrowser")}</Button>
+          <Button icon="external" size="sm" variant="ghost" onClick={() => openInBrowser(run.id)}>{t("app.openInBrowser")}</Button>
         </div>
         {lead.runCount > 1 ? <span className="tiny muted">{t("app.runs", { count: lead.runCount })}</span> : null}
       </div>
@@ -202,6 +202,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
       <BriefCallout lead={current} refresh={refresh} />
       <Members lead={current} />
       <RunSection lead={current} />
+      <Button size="sm" variant="ghost" icon="layers" onClick={() => openInBrowser()}>{t("app.allInBrowser")}</Button>
       <div className="sep" />
       <div className="row between">
         <label className="row tiny muted" style={{ "--gap": "6px", cursor: "pointer" } as CSSProperties}>
@@ -212,4 +213,10 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
       </div>
     </div>
   );
+}
+
+/** Opens a run's report, or with no run the overview of every session, in the default browser. */
+function openInBrowser(runId?: string): void {
+  const report = (error: unknown) => console.warn("[ensemble] browser view:", error);
+  call("openInBrowser", runId === undefined ? {} : { runId }).then((result) => { if (!result.ok) report(result.error); }, report);
 }

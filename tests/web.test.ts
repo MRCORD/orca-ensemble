@@ -3,7 +3,9 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { sessionOverview } from "../src/worker/api";
 import { browserHandler, startWebServer, type WebServer } from "../src/worker/web";
+import type { LeadView, RunView } from "../src/shared/views";
 
 const TOKEN = "t0ken-for-tests-0123456789abcdef";
 
@@ -24,7 +26,7 @@ function hit(url: string, options: { method?: string; host?: string; type?: stri
 
 async function listening(web: WebServer): Promise<string> {
   await web.ready;
-  return web.reportUrl("R1")!;
+  return web.url("R1")!;
 }
 
 describe("the browser report server", () => {
@@ -34,8 +36,10 @@ describe("the browser report server", () => {
   const start = () => {
     const dir = mkdtempSync(join(tmpdir(), "oat-web-"));
     const html = join(dir, "run-report.html");
+    const overview = join(dir, "overview.html");
     writeFileSync(html, `<!doctype html><html><head><style>:root{}</style></head><body><div id="root"></div><script>window.__page = typeof window.orca;</script></body></html>`);
-    web = startWebServer({ reportHtml: html, handler: (name) => (name === "runDetail" ? async (input) => ({ echoed: input }) : undefined), log: () => undefined }, TOKEN);
+    writeFileSync(overview, `<!doctype html><html><head></head><body><div id="root"></div><script>window.__overview = 1;</script></body></html>`);
+    web = startWebServer({ reportHtml: html, overviewHtml: overview, handler: (name) => (name === "runDetail" ? async (input) => ({ echoed: input }) : undefined), log: () => undefined }, TOKEN);
     return web;
   };
 
@@ -47,6 +51,18 @@ describe("the browser report server", () => {
     expect(shim).toBeGreaterThan(0);
     expect(shim).toBeLessThan(page.body.indexOf("window.__page"));
     expect(page.body).toContain(JSON.stringify(JSON.stringify({ agentTeamRun: "R1" })));
+  });
+
+  it("serves the overview at the token's folder, sending the bare token there", async () => {
+    const server = start();
+    await server.ready;
+    const overview = server.url()!;
+    expect(overview.endsWith(`/${TOKEN}/`)).toBe(true);
+    const page = await hit(overview);
+    expect(page.status).toBe(200);
+    expect(page.body.indexOf("window.orca = Object.freeze(")).toBeLessThan(page.body.indexOf("window.__overview"));
+    expect(page.body).not.toContain("agentTeamRun");
+    expect((await hit(overview.slice(0, -1))).status).toBe(308);
   });
 
   it("answers only its token, its own Host, the report's calls, and JSON", async () => {
@@ -62,14 +78,29 @@ describe("the browser report server", () => {
     expect((await hit(`${api}api.runDetail`, { method: "POST", type: "application/json", body: "{not json" })).status).toBe(400);
   });
 
-  it("serves a browser only the report's calls, never the ones that start, send or edit", async () => {
+  it("serves a browser only the pages' read calls, never the ones that start, send or edit", async () => {
     const called: string[] = [];
-    const names = ["runDetail", "focus", "start", "confirmBrief", "endSession", "say", "saveTeam", "setMode", "openReportInBrowser", "constructor", "toString"];
+    const names = ["overview", "runDetail", "focus", "state", "start", "confirmBrief", "endSession", "say", "saveTeam", "setMode", "openInBrowser", "constructor", "toString"];
     const api = Object.fromEntries(names.map((name) => [name, (input: unknown) => (called.push(name), input)]));
     const served = names.filter((name) => browserHandler(api, name));
-    expect(served).toEqual(["runDetail", "focus"]);
+    expect(served).toEqual(["overview", "runDetail", "focus"]);
     await browserHandler(api, "focus")!({ terminalId: "t1" });
     expect(called).toEqual(["focus"]);
+  });
+
+  it("sums a session's tasks by state and shows only an unconfirmed brief", () => {
+    const task = (state: "todo" | "doing" | "done" | "dropped") => ({ state }) as RunView["tasks"][number];
+    const lead = {
+      terminalId: "t1", teamTitle: "web", workspaceName: "app", state: "working", effective: "team", createdAt: "2026-12-04T14:00:00.000Z", runCount: 2,
+      members: [{ terminalId: "m1", role: "api", title: "api#1", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working" }],
+      pendingBrief: { brief: { title: "Dark mode" }, confirmed: false },
+      run: { id: "R1", title: "Dark mode", status: "active", round: 1, rounds: 2, updatedAt: "2026-12-04T14:05:00.000Z", tasks: [task("done"), task("done"), task("doing"), task("todo"), task("dropped")] },
+    } as unknown as LeadView;
+    const view = sessionOverview(lead);
+    expect(view.run?.tasks).toEqual({ todo: 1, doing: 1, done: 2, dropped: 1 });
+    expect(view.briefWaiting).toBe("Dark mode");
+    expect(view.members).toEqual([{ role: "api", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working" }]);
+    expect(sessionOverview({ ...lead, pendingBrief: { ...lead.pendingBrief!, confirmed: true } }).briefWaiting).toBeNull();
   });
 
   it("sends the page with a policy that keeps it unframed and talking only to this server", async () => {

@@ -449,6 +449,23 @@ export const STRINGS = {
     "none": "No brief yet: the orchestrator agrees one with you before a team run starts."
    }
   },
+  "overview": {
+   "title": "Ensemble sessions",
+   "hint": "Every team session that has not ended, live. Open a session's report for its board, plans and messages.",
+   "loading": "Loading the sessions…",
+   "error": "Could not load the sessions: {{error}}",
+   "none": "No team sessions are running. Start one from the Ensemble panel in Orca, or with `orca-ensemble start`.",
+   "noRun": "No run yet",
+   "briefWaiting": "Brief waiting for your confirmation: {{title}}",
+   "tasks": "{{done}} of {{total}} tasks done",
+   "doing": "{{count}} in progress",
+   "round": "round {{round}} of {{rounds}}",
+   "runs": "{{count}} runs",
+   "openReport": "Open report",
+   "focus": "Show in Orca",
+   "started": "started {{ago}}",
+   "updated": "updated {{ago}}"
+  },
   "report": {
    "title": "Run report",
    "loading": "Loading the run…",
@@ -537,6 +554,7 @@ export const STRINGS = {
    "focus": "Show terminal",
    "openReport": "Open full report",
    "openInBrowser": "Open in browser",
+   "allInBrowser": "All sessions in the browser",
    "runs": "Runs ({{count}})",
    "state": {
     "working": "working",
@@ -1065,6 +1083,23 @@ export const STRINGS = {
     "none": "还没有需求简报：团队运行开始前，协调器会先和你确认需求。"
    }
   },
+  "overview": {
+   "title": "Ensemble 会话",
+   "hint": "所有未结束的团队会话，实时更新。打开某个会话的报告可以查看任务板、计划和消息。",
+   "loading": "正在加载会话…",
+   "error": "无法加载会话：{{error}}",
+   "none": "没有正在运行的团队会话。可以在 Orca 的 Ensemble 面板里开始，或用 `orca-ensemble start`。",
+   "noRun": "还没有运行",
+   "briefWaiting": "需求简报等待你确认：{{title}}",
+   "tasks": "已完成 {{done}}/{{total}} 个任务",
+   "doing": "{{count}} 个进行中",
+   "round": "第 {{round}}/{{rounds}} 轮",
+   "runs": "{{count}} 次运行",
+   "openReport": "打开报告",
+   "focus": "在 Orca 中查看",
+   "started": "{{ago}}开始",
+   "updated": "{{ago}}更新"
+  },
   "report": {
    "title": "运行报告",
    "loading": "正在加载运行…",
@@ -1153,6 +1188,7 @@ export const STRINGS = {
    "focus": "查看终端",
    "openReport": "打开完整报告",
    "openInBrowser": "在浏览器中打开",
+   "allInBrowser": "在浏览器中查看所有会话",
    "runs": "运行（{{count}}）",
    "state": {
     "working": "工作中",

@@ -35,6 +35,7 @@ const frames = [
   { name: "panel", entry: "src/ui/panel.tsx", title: "Agent Team" },
   { name: "team-editor", entry: "src/ui/team-editor.tsx", title: "Team" },
   { name: "run-report", entry: "src/ui/run-report.tsx", title: "Run report" },
+  { name: "overview", entry: "src/ui/overview.tsx", title: "Ensemble sessions" },
 ];
 for (const frame of frames) {
   targets.push({ ...common, entryPoints: [frame.entry], outfile: `build/frames/${frame.name}.js`, platform: "browser", format: "iife", target: "es2022", jsx: "automatic", minify: !watch, define: { "process.env.NODE_ENV": watch ? '"development"' : '"production"' } });

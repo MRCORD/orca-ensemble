@@ -82,6 +82,25 @@ export interface LeadView {
   runCount: number;
 }
 
+/** A live session as the browser overview shows it: who, where, its state, what waits for the person, and its run. */
+export interface SessionOverview {
+  terminalId: string;
+  teamTitle: string;
+  workspaceName: string;
+  state: LeadView["state"];
+  mode: TeamMode;
+  createdAt: string;
+  /** The title of a brief waiting for the person's confirmation. */
+  briefWaiting: string | null;
+  members: { role: string; agent: string; model?: string; state: string }[];
+  run: { id: string; title: string; status: RunView["status"]; round: number; rounds: number; updatedAt: string; tasks: Record<RunView["tasks"][number]["state"], number> } | null;
+  runCount: number;
+}
+
+export interface OverviewView {
+  sessions: SessionOverview[];
+}
+
 export interface ProjectView {
   id: string;
   name: string;

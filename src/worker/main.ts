@@ -48,15 +48,16 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
 
-  // ----- The run report in a browser tab: only the report's own API calls (BROWSER_CALLS), over HTTP on 127.0.0.1.
+  // ----- The browser view (overview and run reports): only the calls in BROWSER_CALLS, over HTTP on 127.0.0.1.
   const web = startWebServer({
     reportHtml: join(pluginRoot, "dist", "run-report.html"),
+    overviewHtml: join(pluginRoot, "dist", "overview.html"),
     handler: (name) => browserHandler(api, name),
     log: (message) => orca.log(message),
   });
 
   // ----- Panels: one request handler per API method; changes are pushed so panels refresh.
-  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems, browser: { reportUrl: web.reportUrl, open: (url) => openInBrowser(url) } });
+  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) } });
   for (const [name, handler] of Object.entries(api)) {
     orca.panels.handle(`api.${name}`, async (input: { locale?: string } & Record<string, unknown>) => {
       if (input && typeof input.locale === "string") locale = input.locale;

@@ -8,7 +8,7 @@ import { promptsFor } from "../shared/prompts";
 import { plannerPrompt } from "../shared/planner";
 import { teamFileName, TEAMS_DIR } from "../shared/team";
 import { blankTeam, checkTeam, newPresetId, teamTitle, type Preset, type Team } from "../shared/team";
-import type { AppState, LeadView, PendingBriefView, ProjectView, RunDetail, RunView, StartInput } from "../shared/views";
+import type { AppState, LeadView, OverviewView, PendingBriefView, ProjectView, RunDetail, RunView, SessionOverview, StartInput } from "../shared/views";
 import type { OrcaAdapter } from "./adapter";
 import { surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused } from "./adapter";
@@ -31,8 +31,9 @@ export interface ApiDeps {
   problems(): string[];
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
-  /** The run report in a browser tab: its URL (null until the worker's web server listens) and how to open a URL. */
-  browser?: { reportUrl(runId: string): string | null; open(url: string): Promise<void> };
+  /** The browser view: its URL (null until the worker's web server listens) for a run's report, or for the overview of
+   *  every session without one; and how to open a URL. */
+  browser?: { url(runId?: string): string | null; open(url: string): Promise<void> };
 }
 
 export function runView(run: Run, memberOf: (agentId: string) => { agent: string; model?: string } | undefined = () => undefined): RunView {
@@ -131,6 +132,24 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,
+  };
+}
+
+/** A session as the browser overview shows it: no team file, paths, prompts or task text, only what a glance needs. */
+export function sessionOverview(lead: LeadView): SessionOverview {
+  const tasks: Record<RunView["tasks"][number]["state"], number> = { todo: 0, doing: 0, done: 0, dropped: 0 };
+  for (const task of lead.run?.tasks ?? []) tasks[task.state] += 1;
+  return {
+    terminalId: lead.terminalId,
+    teamTitle: lead.teamTitle,
+    workspaceName: lead.workspaceName,
+    state: lead.state,
+    mode: lead.effective,
+    createdAt: lead.createdAt,
+    briefWaiting: lead.pendingBrief && !lead.pendingBrief.confirmed ? lead.pendingBrief.brief.title : null,
+    members: lead.members.map((member) => ({ role: member.role, agent: member.agent, ...(member.model ? { model: member.model } : {}), state: member.state })),
+    run: lead.run ? { id: lead.run.id, title: lead.run.title, status: lead.run.status, round: lead.run.round, rounds: lead.run.rounds, updatedAt: lead.run.updatedAt, tasks } : null,
+    runCount: lead.runCount,
   };
 }
 
@@ -371,11 +390,12 @@ export function createApi(deps: ApiDeps) {
     return { ok: false, error: "Orca could not open the run report." };
   }
 
-  /** The run report's address for a browser tab; opens it in the default browser unless `open` is false. */
-  async function openReportInBrowser(input: { runId: string; open?: boolean }): Promise<{ ok: boolean; url?: string; error?: string }> {
-    if (!store.get(input.runId)) return { ok: false, error: "The run was not found." };
-    const url = deps.browser?.reportUrl(input.runId);
-    if (!url) return { ok: false, error: "The browser report is not available yet; try again in a moment." };
+  /** The browser view's address: a run's report with `runId`, else the overview of every session. Opens it in the
+   *  default browser unless `open` is false. */
+  async function openInBrowser(input: { runId?: string; open?: boolean }): Promise<{ ok: boolean; url?: string; error?: string }> {
+    if (input.runId !== undefined && !store.get(input.runId)) return { ok: false, error: "The run was not found." };
+    const url = deps.browser?.url(input.runId);
+    if (!url) return { ok: false, error: "The browser view is not available yet; try again in a moment." };
     if (input.open === false) return { ok: true, url };
     try {
       await deps.browser!.open(url);
@@ -383,6 +403,17 @@ export function createApi(deps: ApiDeps) {
     } catch (error) {
       return { ok: false, url, error: `The browser could not be opened: ${String(error)}` };
     }
+  }
+
+  /** Every session that has not ended, newest first, for the browser overview. */
+  async function overview(): Promise<OverviewView> {
+    await store.load();
+    const workspaces = await adapter.listWorkspaces().catch(() => []);
+    await refreshStates(workspaces).catch(() => undefined);
+    await probeStates().catch(() => undefined);
+    const live = store.leads().filter((lead) => !lead.endedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40);
+    const leads = await Promise.all(live.map((lead) => leadView({ ...deps, live: liveState }, lead)));
+    return { sessions: leads.map(sessionOverview) };
   }
 
   /** Opens a file of the checkout at `root` in Orca (a team file opens in the team editor). */
@@ -435,7 +466,8 @@ export function createApi(deps: ApiDeps) {
     setMode,
     confirmBrief,
     openReport,
-    openReportInBrowser,
+    openInBrowser,
+    overview,
     start,
     adopt,
     focus: async ({ terminalId }: { terminalId: string }) => {

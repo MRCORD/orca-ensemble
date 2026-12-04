@@ -1,8 +1,8 @@
-// The run report in a browser tab: the worker serves the report frame on 127.0.0.1, under a random token, with a small
-// stand-in for Orca's `window.orca` that sends the frame's requests to the worker over HTTP and its change events over
-// server-sent events. Anyone who can open the URL can do what the report can (read the run, focus agents), so the token
-// is the key: it is made when the worker starts, kept only in memory, and given out only to this user's own panel and
-// `orca-ensemble`.
+// The browser view: the worker serves the plugin's frames on 127.0.0.1, under a random token, with a small stand-in for
+// Orca's `window.orca` that sends the frame's requests to the worker over HTTP and its change events over server-sent
+// events. `/<token>/` is the overview of every session, `/<token>/report/<run>` a run's report. Anyone who can open the
+// URL can do what these pages can (read sessions and runs, focus agents), so the token is the key: it is made when the
+// worker starts, kept only in memory, and given out only to this user's own panel and `orca-ensemble`.
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -13,9 +13,10 @@ import { toJson } from "../shared/json";
 /** A request handler of the frames' API (`api.<name>`), as the panel calls it. */
 export type WebHandler = (input: unknown) => Promise<unknown>;
 
-/** The calls the run report makes (`call(...)` in src/ui/run*), the only ones served to a browser: reading a run and
- *  focusing an agent in Orca. Starting sessions, confirming briefs, sending text and editing teams stay in Orca. */
-export const BROWSER_CALLS: Readonly<Record<string, true>> = { runDetail: true, focus: true };
+/** The calls the overview and the run report make (`call(...)` in src/ui/overview.tsx and src/ui/run*), the only ones
+ *  served to a browser: reading sessions and runs, and focusing an agent in Orca. Starting sessions, confirming briefs,
+ *  sending text and editing teams stay in Orca. */
+export const BROWSER_CALLS: Readonly<Record<string, true>> = { overview: true, runDetail: true, focus: true };
 
 /** The handler a browser may call for `name`, from the frames' API; undefined for any call outside BROWSER_CALLS. */
 export function browserHandler(api: Readonly<Record<string, unknown>>, name: string): WebHandler | undefined {
@@ -25,8 +26,9 @@ export function browserHandler(api: Readonly<Record<string, unknown>>, name: str
 }
 
 export interface WebDeps {
-  /** The built run report page (dist/run-report.html). */
+  /** The built pages: the run report (dist/run-report.html) and the overview (dist/overview.html). */
   reportHtml: string;
+  overviewHtml: string;
   /** The handler for `api.<name>`, or undefined when there is none. */
   handler(name: string): WebHandler | undefined;
   log(message: string): void;
@@ -35,8 +37,8 @@ export interface WebDeps {
 export interface WebServer {
   /** Settles once the server listens (or failed to). */
   ready: Promise<void>;
-  /** The report's URL for a run, once the server listens; null before. */
-  reportUrl(runId: string): string | null;
+  /** The URL of a run's report, or of the overview without a run, once the server listens; null before. */
+  url(runId?: string): string | null;
   /** Tells the open browser reports what changed, as Orca's `panels.post("changed")` tells the frames. */
   post(event: string, data: unknown): void;
   close(): void;
@@ -50,10 +52,10 @@ export function openInBrowser(url: string, platform: NodeJS.Platform = process.p
 
 const MAX_BODY = 1024 * 1024;
 
-/** The stand-in for Orca's frame API; `base` is the token's path, `runId` the run the page shows. */
-export function frameShim(base: string, runId: string): string {
-  const link = JSON.stringify({ agentTeamRun: runId });
-  // Kept to what the run report uses: plugin.request/on, document.get/onDidChange, on("theme"), shell.openExternal.
+/** The stand-in for Orca's frame API; `base` is the token's path, `runId` the run a report shows (null on the overview). */
+export function frameShim(base: string, runId: string | null): string {
+  const link = runId === null ? "" : JSON.stringify({ agentTeamRun: runId });
+  // Kept to what the pages use: plugin.request/on, document.get/onDidChange (the report), on("theme"), shell.openExternal.
   return `<script>(() => {
   const base = ${JSON.stringify(base)};
   const listeners = new Map();
@@ -95,10 +97,10 @@ export function frameShim(base: string, runId: string): string {
 })();</script>`;
 }
 
-/** The report page with the stand-in put ahead of the page's own script, so `window.orca` exists when it runs. */
-export function reportPage(html: string, base: string, runId: string): string {
+/** A page with the stand-in put ahead of the page's own script, so `window.orca` exists when it runs. */
+export function framePage(html: string, base: string, runId: string | null): string {
   const at = html.indexOf("<script>");
-  if (at < 0) throw new Error("The run report page has no script.");
+  if (at < 0) throw new Error("The page has no script.");
   return html.slice(0, at) + frameShim(base, runId) + html.slice(at);
 }
 
@@ -147,10 +149,17 @@ export function startWebServer(deps: WebDeps, token: string = randomBytes(24).to
     const [given, kind, ...rest] = url.pathname.split("/").filter(Boolean);
     if (!given || !sameToken(given, token)) return send(response, 404, "text/plain; charset=utf-8", "Not found.");
     const base = `/${token}`;
+    if (request.method === "GET" && kind === undefined) {
+      // The overview links to its reports relatively, so it lives at the token's folder.
+      if (!url.pathname.endsWith("/")) {
+        response.writeHead(308, { location: `${base}/`, ...BASE_HEADERS });
+        return void response.end();
+      }
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
+    }
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]!);
-      const html = await readFile(deps.reportHtml, "utf8");
-      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
       response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
@@ -196,7 +205,7 @@ export function startWebServer(deps: WebDeps, token: string = randomBytes(24).to
 
   return {
     ready,
-    reportUrl: (runId) => (port === null ? null : `http://127.0.0.1:${port}/${token}/report/${encodeURIComponent(runId)}`),
+    url: (runId) => (port === null ? null : `http://127.0.0.1:${port}/${token}/${runId === undefined ? "" : `report/${encodeURIComponent(runId)}`}`),
     post(event, data) {
       const line = `data: ${JSON.stringify({ event, data })}\n\n`;
       for (const client of clients) client.write(line);
