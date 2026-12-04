@@ -579,7 +579,7 @@ export const STRINGS = {
    "elsewhere": "This session runs in another workspace, {{workspace}}. What you do here applies to it.",
    "goThere": "Go there",
    "endSession": "End session",
-   "endConfirm": "End this session? The lead and its members keep running in Orca; Ensemble stops coordinating them.",
+   "endConfirm": "End this session? It is marked ended and leaves the panel's list; the lead and its members stay open in Orca.",
    "endFailed": "Could not end the session: {{error}}",
    "start": {
     "title": "Start a team session",
@@ -1229,7 +1229,7 @@ export const STRINGS = {
    "elsewhere": "这个会话在另一个工作区「{{workspace}}」运行，这里的操作都作用于它。",
    "goThere": "前往",
    "endSession": "结束会话",
-   "endConfirm": "结束这个会话？协调器和成员仍在 Orca 里运行，Ensemble 不再协调它们。",
+   "endConfirm": "结束这个会话？它会标记为已结束并从面板列表中移除；协调器和成员仍在 Orca 里保持打开。",
    "endFailed": "无法结束会话：{{error}}",
    "start": {
     "title": "开始团队会话",
