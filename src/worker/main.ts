@@ -17,6 +17,7 @@ import { installClientCommand, removeCurrent, writeCurrent } from "./client-inst
 import { handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, privateSocketFolder } from "./listen";
+import { PresetEdits } from "./preset-edits";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
 import { adoptVersionData, versionSockets } from "./versions";
@@ -65,7 +66,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
 
   // ----- Panels: one request handler per API method; changes are pushed so panels refresh.
-  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) } });
+  // A preset saved in the team editor reaches the panels as a change too.
+  const presetEdits = new PresetEdits(orca, () => store.onChange(null));
+  void presetEdits.restore().catch(() => undefined);
+  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) }, presetEdits });
   for (const [name, handler] of Object.entries(api)) {
     orca.panels.handle(`api.${name}`, async (input: { locale?: string } & Record<string, unknown>) => {
       if (input && typeof input.locale === "string") locale = input.locale;
@@ -210,6 +214,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     clearInterval(liveness);
     for (const server of servers) server.close();
     web.close();
+    presetEdits.close();
     removeCurrent(homedir(), process.pid);
   });
 }

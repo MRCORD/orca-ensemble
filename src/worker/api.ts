@@ -14,10 +14,11 @@ import { surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused } from "./adapter";
 import { advance, endLeadSession, resolveModel } from "./collab";
 import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
-import { readPresets, saveTeamFile, teamFiles, teamOfLead, writePresets } from "./teams";
+import { ensureIgnored, readPresets, saveTeamFile, teamFiles, teamOfLead, updatePresets } from "./teams";
 import { modelChoices } from "./model-choices";
 import { baseName, isWslPath } from "../shared/paths";
 import { OrcaModels } from "./orca-models";
+import { PresetEdits } from "./preset-edits";
 
 export interface ApiDeps {
   /** An agent's state, events first, then a probe of its terminal. */
@@ -34,6 +35,8 @@ export interface ApiDeps {
   /** The browser view: its URL (null until the worker's web server listens) for a run's report, or for the overview of
    *  every session without one; and how to open a URL. */
   browser?: { url(runId?: string): string | null; open(url: string): Promise<void> };
+  /** Presets opened in the team editor (the worker's own, which follows saves after a restart; tests pass theirs). */
+  presetEdits?: PresetEdits;
 }
 
 export function runView(run: Run, memberOf: (agentId: string) => { agent: string; model?: string } | undefined = () => undefined): RunView {
@@ -160,8 +163,7 @@ const OVERVIEW_REUSE_MS = 2000;
 async function runReportFile(lead: LeadSession, runId: string): Promise<string> {
   const relative = `.agents/runs/${runId}.team-run.json`;
   await mkdir(join(lead.path, ".agents", "runs"), { recursive: true });
-  const ignore = join(lead.path, ".agents", ".gitignore");
-  if (!existsSync(ignore)) await writeFile(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => undefined);
+  await ensureIgnored(lead.path);
   await writeFile(join(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
   return relative;
 }
@@ -172,6 +174,7 @@ export function createApi(deps: ApiDeps) {
   const { adapter, store } = deps;
   const orca = adapter.orca;
   const orcaModels = deps.models ?? new OrcaModels(() => adapter.profilePath);
+  const presetEdits = deps.presetEdits ?? new PresetEdits(orca);
 
   async function projects(): Promise<ProjectView[]> {
     const [list, workspaces] = await Promise.all([
@@ -510,25 +513,34 @@ export function createApi(deps: ApiDeps) {
     savePreset: async ({ preset }: { preset: { id?: string; team: Team } }) => {
       const checked = checkTeam(preset.team);
       if (!checked.ok) return { ok: false as const, errors: checked.errors };
-      const list = await readPresets(orca);
       // Saving a team as a preset again updates the preset of the same name.
-      const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
-      const entry: Preset = { id, team: checked.team, updatedAt: new Date().toISOString() };
-      await writePresets(orca, list.some((item) => item.id === id) ? list.map((item) => (item.id === id ? entry : item)) : [...list, entry]);
-      return { ok: true as const, id };
+      return updatePresets(orca, (list) => {
+        const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
+        const entry: Preset = { id, team: checked.team, updatedAt: new Date().toISOString() };
+        return { presets: list.some((item) => item.id === id) ? list.map((item) => (item.id === id ? entry : item)) : [...list, entry], result: { ok: true as const, id } };
+      });
     },
     renamePreset: async ({ id, name }: { id: string; name: string }) => {
       const title = name.trim();
       if (!title) return { ok: false as const, error: "empty" as const };
-      const list = await readPresets(orca);
-      const preset = list.find((item) => item.id === id);
-      if (!preset) return { ok: false as const, error: "missing" as const };
-      if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { ok: false as const, error: "taken" as const };
-      await writePresets(orca, list.map((item) => (item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: new Date().toISOString() } : item)));
-      return { ok: true as const };
+      return updatePresets<{ ok: true } | { ok: false; error: "missing" | "taken" }>(orca, (list) => {
+        if (!list.some((item) => item.id === id)) return { presets: null, result: { ok: false as const, error: "missing" as const } };
+        if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { presets: null, result: { ok: false as const, error: "taken" as const } };
+        return { presets: list.map((item) => (item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: new Date().toISOString() } : item)), result: { ok: true as const } };
+      });
+    },
+    /** Opens a preset in the team editor, through a file in the checkout at `root`; saving it updates the preset. */
+    editPreset: async ({ id, root }: { id: string; root: string }) => {
+      const preset = (await readPresets(orca)).find((item) => item.id === id);
+      if (!preset) return { ok: false as const, error: "The preset was not found." };
+      notInWsl(root);
+      const file = await presetEdits.open(root, preset);
+      const opened = await openFileAt(root, file);
+      return opened.ok ? { ok: true as const, file } : { ok: false as const, error: opened.error ?? "Orca could not open the preset." };
     },
     deletePreset: async ({ id }: { id: string }) => {
-      await writePresets(orca, (await readPresets(orca)).filter((item) => item.id !== id));
+      await updatePresets(orca, (list) => ({ presets: list.filter((item) => item.id !== id), result: undefined }));
+      await presetEdits.forget(id);
       return { ok: true };
     },
   };

@@ -9,7 +9,7 @@ var __export = (target, all) => {
 import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname5, join as join11 } from "node:path";
+import { dirname as dirname5, join as join12 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/shared/json.ts
@@ -693,8 +693,8 @@ var OrcaAdapter = class _OrcaAdapter {
 
 // src/worker/api.ts
 import { existsSync as existsSync3 } from "node:fs";
-import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { mkdir as mkdir3, writeFile as writeFile4 } from "node:fs/promises";
+import { join as join9 } from "node:path";
 
 // src/shared/collab.ts
 var MEMBER_POST_KINDS = ["update", "finding", "question", "answer", "done"];
@@ -10941,7 +10941,7 @@ async function teamFiles(root) {
 }
 async function ensureIgnored(root) {
   const ignore = join6(root, ".agents", ".gitignore");
-  if (!existsSync2(ignore)) await writeFile2(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => void 0);
+  if (!existsSync2(ignore)) await writeFile2(ignore, "# Ensemble plugin: run report links and preset edits are local; team files are shared.\nruns/\n").catch(() => void 0);
 }
 async function saveTeamFile(root, team, file) {
   const checked = checkTeam(team);
@@ -10968,6 +10968,16 @@ async function readPresets(orca2) {
 }
 async function writePresets(orca2, presets) {
   await orca2.storage.set(PRESETS_KEY, toJson(presets.map((preset) => PresetSchema.parse(preset))));
+}
+var presetQueue = Promise.resolve();
+function updatePresets(orca2, change) {
+  const next = presetQueue.catch(() => void 0).then(async () => {
+    const { presets, result } = change(await readPresets(orca2));
+    if (presets) await writePresets(orca2, presets);
+    return result;
+  });
+  presetQueue = next;
+  return next;
 }
 async function teamOfLead(orca2, lead) {
   const source = lead.source;
@@ -11140,6 +11150,142 @@ var OrcaModels = class {
   }
 };
 
+// src/worker/preset-edits.ts
+import { createHash as createHash2 } from "node:crypto";
+import { watch } from "node:fs";
+import { mkdir as mkdir2, readdir as readdir3, readFile as readFile5, rm, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join8 } from "node:path";
+var PRESET_EDIT_DIR = ".agents/runs/presets";
+var STATE_KEY = "presetEdits";
+var presetEditFile = (id) => `${PRESET_EDIT_DIR}/${id}${TEAM_SUFFIX}`;
+function editable(team) {
+  const { preset: _origin, ...plain } = team;
+  return plain;
+}
+var digest = (text2) => createHash2("sha256").update(text2).digest("hex");
+var PresetEdits = class {
+  /** `changed` tells the panels when a save updated a preset. */
+  constructor(orca2, changed = () => void 0) {
+    this.orca = orca2;
+    this.changed = changed;
+  }
+  watchers = /* @__PURE__ */ new Map();
+  timers = /* @__PURE__ */ new Map();
+  /**
+   * Puts the preset in a file of `root` for the editor and follows that folder; returns the file, relative to `root`.
+   * A file the user changed since the plugin last wrote it is taken into the preset first and left as it is.
+   */
+  async open(root, preset) {
+    await mkdir2(join8(root, PRESET_EDIT_DIR), { recursive: true });
+    await ensureIgnored(root);
+    const file = presetEditFile(preset.id);
+    const path = join8(root, file);
+    const existing = await readFile5(path, "utf8").catch(() => null);
+    if (existing !== null && digest(existing) !== (await this.state()).seen[path]) {
+      await this.sync(root, `${preset.id}${TEAM_SUFFIX}`);
+    } else {
+      const text2 = serializeTeam(editable(preset.team));
+      if (existing !== text2) await writeFile3(path, text2);
+      await this.save((current) => ({ ...current, seen: { ...current.seen, [path]: digest(text2) } }));
+    }
+    this.follow(root);
+    await this.save((current) => current.roots.includes(root) ? current : { ...current, roots: [...current.roots, root] });
+    return file;
+  }
+  /**
+   * Follows the folders remembered from earlier edits (a folder that is gone is dropped), and takes what was saved in
+   * them while no worker was watching.
+   */
+  async restore() {
+    const kept = (await this.state()).roots.filter((root) => this.follow(root));
+    await this.save((current) => ({ ...current, roots: kept }));
+    for (const root of kept) {
+      const names = await readdir3(join8(root, PRESET_EDIT_DIR)).catch(() => []);
+      for (const name2 of names.filter((entry) => entry.endsWith(TEAM_SUFFIX))) await this.sync(root, name2).catch(() => false);
+    }
+  }
+  /** Removes a deleted preset's edit files, so a later save can't bring it back. */
+  async forget(id) {
+    const { roots } = await this.state();
+    for (const root of roots) await rm(join8(root, presetEditFile(id)), { force: true }).catch(() => void 0);
+    await this.save((current) => ({ ...current, seen: Object.fromEntries(Object.entries(current.seen).filter(([path]) => !roots.some((root) => path === join8(root, presetEditFile(id))))) }));
+  }
+  close() {
+    for (const watcher of this.watchers.values()) watcher.close();
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.watchers.clear();
+    this.timers.clear();
+  }
+  async state() {
+    const value = await this.orca.storage.get(STATE_KEY).catch(() => null);
+    const roots = Array.isArray(value?.roots) ? value.roots.filter((entry) => typeof entry === "string") : [];
+    const seen = value?.seen && typeof value.seen === "object" ? Object.fromEntries(Object.entries(value.seen).filter((entry) => typeof entry[1] === "string")) : {};
+    return { roots, seen };
+  }
+  /** Changes the remembered state from what storage holds now, one change at a time. */
+  saving = Promise.resolve();
+  save(change) {
+    const next = this.saving.catch(() => void 0).then(async () => this.orca.storage.set(STATE_KEY, change(await this.state())));
+    this.saving = next;
+    return next;
+  }
+  /** Watches the folder (not the file: editors save by replacing it); false when it isn't there. */
+  follow(root) {
+    if (this.watchers.has(root)) return true;
+    try {
+      const watcher = watch(join8(root, PRESET_EDIT_DIR), (_event, name2) => {
+        if (typeof name2 === "string" && name2.endsWith(TEAM_SUFFIX)) this.schedule(root, name2);
+      });
+      watcher.on("error", () => {
+        watcher.close();
+        this.watchers.delete(root);
+      });
+      this.watchers.set(root, watcher);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  schedule(root, name2) {
+    const key2 = join8(root, name2);
+    clearTimeout(this.timers.get(key2));
+    this.timers.set(key2, setTimeout(() => {
+      this.timers.delete(key2);
+      void this.sync(root, name2).catch(() => void 0);
+    }, 300));
+  }
+  /**
+   * Takes a saved edit file into its preset, by its id: once per content, when the team is valid and the preset still
+   * exists. An emptied name keeps the preset's; a name another preset has keeps the preset's too, and the user is told,
+   * so a name still finds one preset. Returns whether the preset changed.
+   */
+  async sync(root, name2) {
+    const id = name2.slice(0, -TEAM_SUFFIX.length);
+    const path = join8(root, PRESET_EDIT_DIR, name2);
+    const text2 = await readFile5(path, "utf8").catch(() => null);
+    if (text2 === null) return false;
+    const hash = digest(text2);
+    if ((await this.state()).seen[path] === hash) return false;
+    const parsed = parseTeam(text2);
+    if (!parsed.ok) return false;
+    const outcome = await updatePresets(this.orca, (list) => {
+      const current = list.find((preset) => preset.id === id);
+      if (!current) return { presets: null, result: { written: false, taken: false } };
+      const wanted = parsed.team.name.trim();
+      const taken = !!wanted && list.some((preset) => preset.id !== id && teamTitle(preset.team).toLowerCase() === wanted.toLowerCase());
+      const team = { ...editable(parsed.team), name: wanted && !taken ? wanted : teamTitle(current.team) };
+      const same = serializeTeam(team) === serializeTeam(editable(current.team));
+      return { presets: same ? null : list.map((preset) => preset.id === id ? { ...preset, team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : preset), result: { written: !same, taken } };
+    });
+    await this.save((current) => ({ ...current, seen: { ...current.seen, [path]: hash } }));
+    if (outcome.taken) {
+      await this.orca.host.call("notifications.show", { title: "Preset name taken", body: `Another preset is already named "${parsed.team.name.trim()}", so the preset kept its name. The rest of the edit was saved.` }).catch(() => void 0);
+    }
+    if (outcome.written) this.changed();
+    return outcome.written;
+  }
+};
+
 // src/worker/api.ts
 function runView(run, memberOf2 = () => void 0) {
   return {
@@ -11254,10 +11400,9 @@ function sessionOverview(lead) {
 var OVERVIEW_REUSE_MS = 2e3;
 async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
-  await mkdir2(join8(lead.path, ".agents", "runs"), { recursive: true });
-  const ignore = join8(lead.path, ".agents", ".gitignore");
-  if (!existsSync3(ignore)) await writeFile3(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => void 0);
-  await writeFile3(join8(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
+  await mkdir3(join9(lead.path, ".agents", "runs"), { recursive: true });
+  await ensureIgnored(lead.path);
+  await writeFile4(join9(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
   return relative;
 }
 var toLanguage = (value, fallback) => isPromptLanguage(value) ? value : fallback;
@@ -11265,6 +11410,7 @@ function createApi(deps) {
   const { adapter, store: store2 } = deps;
   const orca2 = adapter.orca;
   const orcaModels = deps.models ?? new OrcaModels(() => adapter.profilePath);
+  const presetEdits = deps.presetEdits ?? new PresetEdits(orca2);
   async function projects() {
     const [list, workspaces] = await Promise.all([
       orca2.host.call("project.list", {}).then((result) => result.projects).catch(() => []),
@@ -11513,7 +11659,7 @@ ${prompt}`, surface: "terminal" });
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
-      for (let index = 2; existsSync3(join8(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
+      for (let index = 2; existsSync3(join9(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
@@ -11571,24 +11717,33 @@ ${prompt}`, focus: false });
     savePreset: async ({ preset }) => {
       const checked = checkTeam(preset.team);
       if (!checked.ok) return { ok: false, errors: checked.errors };
-      const list = await readPresets(orca2);
-      const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
-      const entry = { id, team: checked.team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-      await writePresets(orca2, list.some((item) => item.id === id) ? list.map((item) => item.id === id ? entry : item) : [...list, entry]);
-      return { ok: true, id };
+      return updatePresets(orca2, (list) => {
+        const id = preset.id ?? list.find((item) => teamTitle(item.team).toLowerCase() === teamTitle(checked.team).toLowerCase())?.id ?? newPresetId();
+        const entry = { id, team: checked.team, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        return { presets: list.some((item) => item.id === id) ? list.map((item) => item.id === id ? entry : item) : [...list, entry], result: { ok: true, id } };
+      });
     },
     renamePreset: async ({ id, name: name2 }) => {
       const title = name2.trim();
       if (!title) return { ok: false, error: "empty" };
-      const list = await readPresets(orca2);
-      const preset = list.find((item) => item.id === id);
-      if (!preset) return { ok: false, error: "missing" };
-      if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { ok: false, error: "taken" };
-      await writePresets(orca2, list.map((item) => item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : item));
-      return { ok: true };
+      return updatePresets(orca2, (list) => {
+        if (!list.some((item) => item.id === id)) return { presets: null, result: { ok: false, error: "missing" } };
+        if (list.some((item) => item.id !== id && teamTitle(item.team).toLowerCase() === title.toLowerCase())) return { presets: null, result: { ok: false, error: "taken" } };
+        return { presets: list.map((item) => item.id === id ? { ...item, team: { ...item.team, name: title }, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } : item), result: { ok: true } };
+      });
+    },
+    /** Opens a preset in the team editor, through a file in the checkout at `root`; saving it updates the preset. */
+    editPreset: async ({ id, root }) => {
+      const preset = (await readPresets(orca2)).find((item) => item.id === id);
+      if (!preset) return { ok: false, error: "The preset was not found." };
+      notInWsl(root);
+      const file = await presetEdits.open(root, preset);
+      const opened = await openFileAt(root, file);
+      return opened.ok ? { ok: true, file } : { ok: false, error: opened.error ?? "Orca could not open the preset." };
     },
     deletePreset: async ({ id }) => {
-      await writePresets(orca2, (await readPresets(orca2)).filter((item) => item.id !== id));
+      await updatePresets(orca2, (list) => ({ presets: list.filter((item) => item.id !== id), result: void 0 }));
+      await presetEdits.forget(id);
       return { ok: true };
     }
   };
@@ -11596,7 +11751,7 @@ ${prompt}`, focus: false });
 
 // src/worker/client.ts
 import { realpathSync } from "node:fs";
-import { readFile as readFile5 } from "node:fs/promises";
+import { readFile as readFile6 } from "node:fs/promises";
 import { resolve } from "node:path";
 var CLIENT_BIN = "orca-ensemble";
 var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name"]);
@@ -11807,7 +11962,7 @@ async function handleClient(request, deps) {
     const file = resolve(request.cwd, expand(given));
     let source;
     try {
-      source = await readFile5(file, "utf8");
+      source = await readFile6(file, "utf8");
     } catch (error2) {
       return fail2(`Can't read the team file ${file}: ${error2.message}`);
     }
@@ -11992,13 +12147,13 @@ ${CLIENT_HELP}`);
 
 // src/worker/client-install.ts
 import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname as dirname3, join as join9 } from "node:path";
-var currentFile = (home2) => join9(home2, ".orca-ensemble", "current.json");
+import { dirname as dirname3, join as join10 } from "node:path";
+var currentFile = (home2) => join10(home2, ".orca-ensemble", "current.json");
 function writeCurrent(home2, info) {
   const file = currentFile(home2);
   mkdirSync2(dirname3(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${info.pid}.tmp`;
-  const record = { socket: info.socket, bin: join9(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const record = { socket: info.socket, bin: join10(info.pluginRoot, "bin", CLIENT_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
   writeFileSync(temporary, `${JSON.stringify(record, null, 2)}
 `, { mode: 384 });
   renameSync(temporary, file);
@@ -12024,9 +12179,9 @@ var CLIENT_SCRIPT = [
   ""
 ].join("\n");
 function installClientCommand(home2) {
-  const dir = join9(home2, ".local", "bin");
+  const dir = join10(home2, ".local", "bin");
   mkdirSync2(dir, { recursive: true });
-  const path = join9(dir, CLIENT_BIN);
+  const path = join10(dir, CLIENT_BIN);
   writeFileSync(path, CLIENT_SCRIPT, { mode: 493 });
   chmodSync(path, 493);
   return path;
@@ -12244,21 +12399,21 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
 // src/worker/versions.ts
 import { cpSync, existsSync as existsSync4, readdirSync, statSync as statSync2 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 function versionFolders(pluginRoot2) {
   const install = installFolder(pluginRoot2);
   if (install === pluginRoot2) return [];
   try {
-    return readdirSync(install).filter((name2) => VERSION_FOLDER.test(name2)).map((name2) => join10(install, name2));
+    return readdirSync(install).filter((name2) => VERSION_FOLDER.test(name2)).map((name2) => join11(install, name2));
   } catch {
     return [];
   }
 }
 function adoptVersionData(pluginRoot2, home2 = homedir5(), os = process.platform) {
   const target = dataDir(pluginRoot2, os, home2);
-  if (existsSync4(join10(target, "index.json"))) return null;
-  const modified = (dir) => statSync2(join10(dir, "index.json")).mtimeMs;
-  const newest = versionFolders(pluginRoot2).map((folder) => versionDataDir(folder, os, home2)).filter((dir) => dir !== target && existsSync4(join10(dir, "index.json"))).sort((a, b) => modified(b) - modified(a))[0];
+  if (existsSync4(join11(target, "index.json"))) return null;
+  const modified = (dir) => statSync2(join11(dir, "index.json")).mtimeMs;
+  const newest = versionFolders(pluginRoot2).map((folder) => versionDataDir(folder, os, home2)).filter((dir) => dir !== target && existsSync4(join11(dir, "index.json"))).sort((a, b) => modified(b) - modified(a))[0];
   if (!newest) return null;
   cpSync(newest, target, { recursive: true });
   return newest;
@@ -12271,7 +12426,7 @@ function versionSockets(pluginRoot2, os = process.platform, home2 = homedir5(), 
 // src/worker/web.ts
 import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile as readFile6 } from "node:fs/promises";
+import { readFile as readFile7 } from "node:fs/promises";
 import { createServer } from "node:http";
 var BROWSER_CALLS = { overview: true, runDetail: true, focus: true };
 function browserHandler(api, name2) {
@@ -12373,11 +12528,11 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
         response.writeHead(308, { location: `${base}/`, ...BASE_HEADERS });
         return void response.end();
       }
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile7(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]);
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile7(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
       response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
@@ -12437,9 +12592,9 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
 var pluginRoot = (() => {
   const here = dirname5(fileURLToPath(import.meta.url));
   try {
-    return realpathSync2(join11(here, ".."));
+    return realpathSync2(join12(here, ".."));
   } catch {
-    return join11(here, "..");
+    return join12(here, "..");
   }
 })();
 var locale = "en";
@@ -12454,7 +12609,7 @@ async function activate(orca2) {
   }
   const store2 = new Store(dataDir(pluginRoot));
   await store2.load();
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join11(pluginRoot, "bin", "agent-team"));
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), join12(pluginRoot, "bin", "agent-team"));
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found beside Orca, so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -12463,12 +12618,14 @@ async function activate(orca2) {
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
   const web = startWebServer({
-    reportHtml: join11(pluginRoot, "dist", "run-report.html"),
-    overviewHtml: join11(pluginRoot, "dist", "overview.html"),
+    reportHtml: join12(pluginRoot, "dist", "run-report.html"),
+    overviewHtml: join12(pluginRoot, "dist", "overview.html"),
     handler: (name2) => browserHandler(api, name2),
     log: (message) => orca2.log(message)
   });
-  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) } });
+  const presetEdits = new PresetEdits(orca2, () => store2.onChange(null));
+  void presetEdits.restore().catch(() => void 0);
+  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { url: web.url, open: (url) => openInBrowser(url) }, presetEdits });
   for (const [name2, handler] of Object.entries(api)) {
     orca2.panels.handle(`api.${name2}`, async (input) => {
       if (input && typeof input.locale === "string") locale = input.locale;
@@ -12590,6 +12747,7 @@ async function activate(orca2) {
     clearInterval(liveness);
     for (const server of servers) server.close();
     web.close();
+    presetEdits.close();
     removeCurrent(homedir6(), process.pid);
   });
 }
