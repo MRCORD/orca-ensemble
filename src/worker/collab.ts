@@ -18,7 +18,7 @@ import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
+import { isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
@@ -83,6 +83,11 @@ export function initCollaboration(adapter: OrcaAdapter, runs: Store, readTeam: t
   adapter.chatHome = (handle) => {
     const member = store.member(handle);
     return store.lead(handle)?.path ?? (member ? store.lead(member.leadTerminalId)?.path : null) ?? null;
+  };
+  // Orca lists a chat by its agent's session only: after a restart, the session its lead or member stored names it.
+  adapter.storedChat = (sessionId) => {
+    const owner = store.leads().find((lead) => lead.agentSessionId === sessionId) ?? store.members().find((member) => member.agentSessionId === sessionId);
+    return owner && isChatHandle(owner.terminalId) ? owner.terminalId : null;
   };
 }
 
@@ -801,6 +806,8 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
+  const stored = store.member(terminalId);
+  if (stored && payload.sessionId && stored.agentSessionId !== payload.sessionId) await store.patchMember(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : undefined;
   if (run && member) {

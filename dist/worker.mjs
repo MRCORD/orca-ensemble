@@ -319,6 +319,11 @@ var OrcaAdapter = class _OrcaAdapter {
   agents = /* @__PURE__ */ new Map();
   /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
   chatsBySession = /* @__PURE__ */ new Map();
+  /**
+   * The chat an agent session belongs to by what the collaboration code stored, set by it: after a restart, a chat that
+   * sent no status event since is known only from that.
+   */
+  storedChat = () => null;
   /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
   chatHome = () => null;
   /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
@@ -353,7 +358,7 @@ var OrcaAdapter = class _OrcaAdapter {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
     const run = cliCommand(cli, [...args, "--json"], this.profilePath);
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       try {
         execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => {
           let parsed = null;
@@ -361,7 +366,7 @@ var OrcaAdapter = class _OrcaAdapter {
             parsed = JSON.parse(stdout);
           } catch {
           }
-          if (parsed?.ok) return resolve(parsed.result);
+          if (parsed?.ok) return resolve2(parsed.result);
           const message = parsed?.error?.message ?? error2?.message ?? (String(stdout).trim() || "orca CLI failed");
           reject(Object.assign(new Error(message), { code: parsed?.error?.code }));
         });
@@ -379,8 +384,8 @@ var OrcaAdapter = class _OrcaAdapter {
     const cli = this.cli;
     if (!cli) return Promise.reject(new Error("The orca CLI was not found next to Orca."));
     const run = cliCommand(cli, args, this.profilePath);
-    return new Promise((resolve, reject) => {
-      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve(String(stdout)));
+    return new Promise((resolve2, reject) => {
+      execFile(run.file, run.args, { ...run.options, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error2, stdout) => error2 ? reject(error2) : resolve2(String(stdout)));
     });
   }
   // ----- Agents and terminals
@@ -423,14 +428,25 @@ var OrcaAdapter = class _OrcaAdapter {
     const scoped = workspaceId && (this.orca.api.major > 1 || this.orca.api.minor >= 10);
     try {
       const listed = await this.orca.host.call("agents.list", scoped ? { workspaceId } : {});
-      const result = { agents: listed.agents.map((row) => row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId) }) };
-      if (scoped || !workspaceId) return result.agents;
+      const agents = listed.agents.map((row) => {
+        const chat = row.terminalId || !row.sessionId ? null : this.chatOf(row.sessionId);
+        return chat ? { ...row, terminalId: chat } : row;
+      });
+      if (scoped || !workspaceId) return agents;
       const focused = await this.focusedWorkspace().catch(() => null);
       const same = (a, b) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
-      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
+      return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? agents : [];
     } catch {
       return [];
     }
+  }
+  /** The chat handle of an agent session: learned from a status event, else stored before the worker restarted. */
+  chatOf(sessionId) {
+    const known = this.chatsBySession.get(sessionId);
+    if (known) return known;
+    const stored = this.storedChat(sessionId);
+    if (stored) this.chatsBySession.set(sessionId, stored);
+    return stored;
   }
   /**
    * An agent's state when no status event told it yet (the worker just started, or its workspace isn't focused):
@@ -630,8 +646,8 @@ var OrcaAdapter = class _OrcaAdapter {
     let models = agent === "omp" ? await this.ompModelSelectors() : null;
     if (models === null) {
       const run = listModelsCommand(agent);
-      models = await new Promise((resolve) => {
-        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 && !stdout ? [] : parsePiModels(String(stdout))));
+      models = await new Promise((resolve2) => {
+        execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve2(error2 && !stdout ? [] : parsePiModels(String(stdout))));
       });
     }
     this.modelLists.set(agent, { at: Date.now(), models });
@@ -640,8 +656,8 @@ var OrcaAdapter = class _OrcaAdapter {
   /** OMP 19's JSON catalog; null on an OMP that predates it, which uses the same table format as Pi. */
   ompModelSelectors() {
     const run = listModelsCommand("omp", platform(), process.env, "omp models --json");
-    return new Promise((resolve) => {
-      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve(error2 ? null : parseOmpModels(String(stdout))));
+    return new Promise((resolve2) => {
+      execFile(run.file, run.args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error2, stdout) => resolve2(error2 ? null : parseOmpModels(String(stdout))));
     });
   }
   /** pi's models as `provider/id`. */
@@ -1376,7 +1392,7 @@ __export(prompt_exports, {
   verdictLine: () => verdictLine
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/util.js
+// node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -2232,7 +2248,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/core.js
+// node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -2350,7 +2366,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/errors.js
+// node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2465,7 +2481,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/parse.js
+// node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2613,7 +2629,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/regexes.js
+// node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2671,7 +2687,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/checks.js
+// node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2991,7 +3007,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/doc.js
+// node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -3032,14 +3048,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/versions.js
+// node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/schemas.js
+// node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4451,7 +4467,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/memoizer.js
+// node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4470,7 +4486,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve) {
+function isRecursive(inst, stack, resolve2) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -4480,7 +4496,7 @@ function isRecursive(inst, stack, resolve) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve);
+      const answer = isRecursive(child, stack, resolve2);
       if (answer > result)
         result = answer;
     }
@@ -4491,7 +4507,7 @@ function isRecursive(inst, stack, resolve) {
       const desc = Object.getOwnPropertyDescriptor(sh, key2);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -4555,7 +4571,7 @@ function isRecursive(inst, stack, resolve) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -4725,7 +4741,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/locales/en.js
+// node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4850,7 +4866,7 @@ function en_default() {
   };
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/registries.js
+// node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4898,7 +4914,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/api.js
+// node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5406,7 +5422,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
+// node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5936,7 +5952,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
+// node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6684,7 +6700,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/errors.js
+// node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6729,7 +6745,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/parse.js
+// node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6743,7 +6759,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -8934,6 +8950,12 @@ var Store = class {
       index.members[member.terminalId] = member;
     });
   }
+  patchMember(terminalId, patch) {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, ...patch };
+    });
+  }
   addLaunch(launch) {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;
@@ -9093,11 +9115,11 @@ var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var ok = (text2, structuredContent) => ({ text: text2, ...structuredContent === void 0 ? {} : { structuredContent } });
 var fail = (text2) => ({ isError: true, text: text2 });
 var key = (value) => value.trim().toLowerCase();
-var sleep = (ms, signal) => new Promise((resolve) => {
-  const timer = setTimeout(resolve, ms);
+var sleep = (ms, signal) => new Promise((resolve2) => {
+  const timer = setTimeout(resolve2, ms);
   signal?.addEventListener("abort", () => {
     clearTimeout(timer);
-    resolve();
+    resolve2();
   }, { once: true });
 });
 function defineTool(tool) {
@@ -9120,6 +9142,10 @@ function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team") {
   adapter.chatHome = (handle) => {
     const member = store.member(handle);
     return store.lead(handle)?.path ?? (member ? store.lead(member.leadTerminalId)?.path : null) ?? null;
+  };
+  adapter.storedChat = (sessionId) => {
+    const owner = store.leads().find((lead) => lead.agentSessionId === sessionId) ?? store.members().find((member) => member.agentSessionId === sessionId);
+    return owner && isChatHandle(owner.terminalId) ? owner.terminalId : null;
   };
 }
 async function leadContext(caller) {
@@ -9658,6 +9684,8 @@ async function onAgentStatus(payload) {
   if (payload.state === "working") seenWorking.set(terminalId, Date.now());
   const lead = store.lead(terminalId);
   if (lead && payload.sessionId && lead.agentSessionId !== payload.sessionId) await store.patchLead(terminalId, { agentSessionId: payload.sessionId });
+  const stored = store.member(terminalId);
+  if (stored && payload.sessionId && stored.agentSessionId !== payload.sessionId) await store.patchMember(terminalId, { agentSessionId: payload.sessionId });
   const run = store.memberRun(terminalId);
   const member = run ? memberOf(run, terminalId) : void 0;
   if (run && member) {
@@ -11006,7 +11034,7 @@ function runtimeOf(profile, trusted = socketTrusted, os = process.platform) {
   return { endpoint: local.endpoint, token: meta2.authToken };
 }
 function readCatalog(runtime, params, timeoutMs) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     const id = randomUUID();
     const socket = createConnection(runtime.endpoint);
     let buffer = "";
@@ -11017,7 +11045,7 @@ function readCatalog(runtime, params, timeoutMs) {
       clearTimeout(timer);
       socket.destroy();
       if (error2) reject(error2);
-      else resolve(value);
+      else resolve2(value);
     };
     const timer = setTimeout(() => finish(new Error("Orca did not answer in time.")), timeoutMs);
     socket.setEncoding("utf8");
@@ -11543,8 +11571,10 @@ ${prompt}`, focus: false });
 
 // src/worker/client.ts
 import { realpathSync } from "node:fs";
+import { readFile as readFile5 } from "node:fs/promises";
+import { resolve } from "node:path";
 var CLIENT_BIN = "orca-ensemble";
-var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name"]);
 function parseArgs(input) {
   const raw = input;
   const list = Array.isArray(raw?.args) ? raw.args.filter((item) => typeof item === "string") : typeof raw?.text === "string" ? [raw.text] : [];
@@ -11576,6 +11606,11 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
 
   ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
   ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]
+                                                 Save a .team.json as a preset, checked as the team editor checks
+                                                 it; a preset of that name is updated. --no-roles leaves out the
+                                                 fixed roles (their folders belong to one project)
+  ${CLIENT_BIN} presets rm <name|id>             Delete a preset, named in full or by id
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
@@ -11612,7 +11647,7 @@ function pickPreset(presets, given) {
   if (exact) return exact;
   const starts = presets.filter((entry) => teamTitle(entry.team).toLowerCase().startsWith(key2));
   if (starts.length === 1) return starts[0];
-  const names = presets.map((entry) => `"${teamTitle(entry.team)}"`).join(", ") || "none yet (save one from the team editor)";
+  const names = presets.map((entry) => `"${teamTitle(entry.team)}"`).join(", ") || `none yet (save one from the team editor, or with \`${CLIENT_BIN} presets save\`)`;
   return starts.length ? `"${given}" matches ${starts.length} presets: ${starts.map((entry) => `"${teamTitle(entry.team)}"`).join(", ")}.` : `No preset "${given}". Presets: ${names}.`;
 }
 var presetLine = (preset) => {
@@ -11696,7 +11731,7 @@ function reportLines(run) {
 }
 async function handleClient(request, deps) {
   const { api } = deps;
-  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
   const now2 = deps.now ?? Date.now;
   const command = request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
@@ -11741,6 +11776,42 @@ async function handleClient(request, deps) {
       await sleep2(2e3);
     }
   };
+  const savePresetFile = async (given) => {
+    if (!given) return fail2(`Usage: ${CLIENT_BIN} presets save <team file> [--name <name>] [--no-roles]`);
+    if (flags.name !== void 0 && !text(flags.name)) return fail2("--name takes the preset's name.");
+    const file = resolve(request.cwd, expand(given));
+    let source;
+    try {
+      source = await readFile5(file, "utf8");
+    } catch (error2) {
+      return fail2(`Can't read the team file ${file}: ${error2.message}`);
+    }
+    const parsed = parseTeam(source);
+    if (!parsed.ok) return fail2([`${file} is not a valid team file:`, ...parsed.errors.map((error2) => `  - ${error2}`)].join("\n"));
+    const { preset: _origin, ...team } = parsed.team;
+    const name2 = text(flags.name) ?? teamTitle(parsed.team, file);
+    const dropped = flags["no-roles"] ? team.roles.length : 0;
+    const kept = { ...team, name: name2, roles: dropped ? [] : team.roles };
+    const existing = (await api.presets()).find((entry) => teamTitle(entry.team).toLowerCase() === name2.toLowerCase());
+    const saved = await api.savePreset({ preset: { ...existing ? { id: existing.id } : {}, team: kept } });
+    if (!saved.ok) return fail2([`The preset "${name2}" was not saved:`, ...saved.errors.map((error2) => `  - ${error2}`)].join("\n"));
+    return ok2(
+      [
+        `${existing ? "Updated" : "Saved"} the preset "${name2}" (${saved.id})${dropped ? `, without its ${dropped} fixed role${dropped === 1 ? "" : "s"}` : ""}.`,
+        `Start it in any project: \`${CLIENT_BIN} start <path> --preset "${name2}" <request>\``
+      ],
+      { preset: { id: saved.id, name: name2, updated: !!existing, roles: kept.roles.length, candidates: kept.candidates.length } }
+    );
+  };
+  const removePreset = async (given) => {
+    if (!given) return fail2(`Usage: ${CLIENT_BIN} presets rm <name|id>`);
+    const presets = await api.presets();
+    const found = presets.find((entry) => entry.id === given) ?? presets.find((entry) => teamTitle(entry.team).toLowerCase() === given.toLowerCase());
+    if (!found) return fail2(`No preset "${given}" (name it in full, or by id). Presets: ${presets.map((entry) => `"${teamTitle(entry.team)}" (${entry.id})`).join(", ") || "none"}.`);
+    await api.deletePreset({ id: found.id });
+    const name2 = teamTitle(found.team);
+    return ok2([`Deleted the preset "${name2}" (${found.id}). Sessions started from it keep their copy of the team.`], { deleted: { id: found.id, name: name2 } });
+  };
   switch (command) {
     case "":
     case "help":
@@ -11759,8 +11830,12 @@ async function handleClient(request, deps) {
       return ok2(lines.length ? lines : ["Orca has no projects yet."], { projects: state.projects, presets: state.presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode })) });
     }
     case "presets": {
+      const [action, ...rest] = words;
+      if (action === "save") return savePresetFile(rest.join(" ").trim());
+      if (action === "rm") return removePreset(rest.join(" ").trim());
+      if (action) return fail2(`Unknown presets command "${action}": use \`${CLIENT_BIN} presets\`, \`presets save <team file>\` or \`presets rm <name|id>\`.`);
       const { presets } = await api.state();
-      return ok2(presets.length ? presets.map(presetLine) : ["No presets yet. Save a team as a preset from the team editor."], {
+      return ok2(presets.length ? presets.map(presetLine) : [`No presets yet. Save a team as a preset from the team editor, or with \`${CLIENT_BIN} presets save <team file>\`.`], {
         presets: presets.map((preset) => ({ id: preset.id, name: teamTitle(preset.team), mode: preset.team.mode, lead: preset.team.lead, roles: preset.team.roles.map((role) => ({ name: role.name, agent: role.agent, model: role.model })), candidates: preset.team.candidates.map((entry) => ({ name: entry.name, agent: entry.agent, model: entry.model })) }))
       });
     }
@@ -12144,7 +12219,7 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
 // src/worker/web.ts
 import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile as readFile5 } from "node:fs/promises";
+import { readFile as readFile6 } from "node:fs/promises";
 import { createServer } from "node:http";
 var BROWSER_CALLS = { overview: true, runDetail: true, focus: true };
 function browserHandler(api, name2) {
@@ -12154,7 +12229,7 @@ function browserHandler(api, name2) {
 }
 function openInBrowser(url, platform2 = process.platform) {
   const [command, args] = platform2 === "darwin" ? ["open", [url]] : platform2 === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  return new Promise((resolve, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve()));
+  return new Promise((resolve2, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve2()));
 }
 var MAX_BODY = 1024 * 1024;
 function frameShim(base, runId) {
@@ -12246,11 +12321,11 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
         response.writeHead(308, { location: `${base}/`, ...BASE_HEADERS });
         return void response.end();
       }
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.overviewHtml, "utf8"), base, null), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]);
-      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile5(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
+      return send(response, 200, "text/html; charset=utf-8", framePage(await readFile6(deps.reportHtml, "utf8"), base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
       response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
@@ -12276,11 +12351,11 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
     return send(response, 404, "text/plain; charset=utf-8", "Not found.");
   }
   server.on("error", (error2) => deps.log(`browser report: ${String(error2)}`));
-  const ready = new Promise((resolve, reject) => {
+  const ready = new Promise((resolve2, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       port = server.address().port;
-      resolve();
+      resolve2();
     });
   });
   ready.catch(() => void 0);
@@ -12523,14 +12598,14 @@ function serveShim(path, handle, log) {
         const twoWay = (live.protocol ?? 1) >= 2 && !!live.terminalId;
         const caller = twoWay ? {
           handle: live.terminalId,
-          exec: (args, timeoutMs = 12e4) => new Promise((resolve, reject) => {
+          exec: (args, timeoutMs = 12e4) => new Promise((resolve2, reject) => {
             if (closed) return reject(new Error("The agent-team command went away."));
             const id = next++;
             const timer = setTimeout(() => {
               pending.delete(id);
               reject(new Error(`orca ${args.slice(0, 2).join(" ")} timed out in the agent's shell`));
             }, timeoutMs + 5e3);
-            pending.set(id, { resolve, reject, timer });
+            pending.set(id, { resolve: resolve2, reject, timer });
             const message = { kind: "exec", id, args, timeoutMs };
             socket.write(JSON.stringify(message) + "\n");
           })

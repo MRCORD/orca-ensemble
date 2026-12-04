@@ -70,6 +70,8 @@ Any agent or shell on the same Mac, inside Orca or not (Claude Code, Codex, a sc
 ```sh
 orca-ensemble projects                                   # Orca's projects, their teams, the presets
 orca-ensemble presets                                    # the preset teams: lead, roles, candidates, mode
+orca-ensemble presets save .agents/teams/web.team.json --no-roles   # keep a team file as a preset
+orca-ensemble presets rm "Fast pair"                     # delete a preset (full name or id)
 orca-ensemble start ~/code/app --team web "Add a dark mode toggle to the settings page" --wait
 orca-ensemble start ~/code/app --preset "Fast pair" "Fix the flaky login test"
 orca-ensemble wait <lead>          # until the lead replies, a brief waits for confirmation, or it needs a permission
@@ -82,6 +84,8 @@ orca-ensemble sessions | status <lead> | mode <lead> <mode> | end <lead>
 ```
 
 `start` takes `--preset` (a preset team, by name, id or a unique start of its name; it works in any project, even one without a team file), or `--team` (a team file of the project; a preset name also works when no team file has it), plus `--mode`, `--language` and `--worktree <name>` (a new worktree). Without either it uses the project's only team, else the "Default team for @team" setting; `<lead>` is the id `start` prints, and a prefix is enough. Add `--json` to any command for JSON. Sessions started this way are ordinary sessions: they show in the Ensemble panel and the run report. The command talks to the plugin over a socket only you can open, and it needs Orca running.
+
+`presets save <team file>` keeps a team file as a preset, from the terminal: the path is relative to where you run it (or absolute), the file is checked as the team editor checks it (an invalid one is refused with its problems), and a preset of the same name (`--name`, else the team's name, else the file's) is updated instead of added twice. `--no-roles` leaves out the fixed roles, whose folders belong to one project, and keeps the lead and the candidates. `presets rm` deletes a preset named in full or by id; sessions started from it keep their copy of the team.
 
 ### How it works
 
@@ -221,6 +225,8 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 ```sh
 orca-ensemble projects                                   # Orca 里的项目、各自的团队、预设
 orca-ensemble presets                                    # 预设团队：协调器、角色、候选成员、模式
+orca-ensemble presets save .agents/teams/web.team.json --no-roles   # 把团队文件存为预设
+orca-ensemble presets rm "Fast pair"                     # 删除预设（完整名称或 id）
 orca-ensemble start ~/code/app --team web "给设置页加一个暗色模式开关" --wait
 orca-ensemble start ~/code/app --preset "Fast pair" "修复不稳定的登录测试"
 orca-ensemble wait <lead>          # 等到协调器回复、简报待确认，或需要授权
@@ -233,6 +239,8 @@ orca-ensemble sessions | status <lead> | mode <lead> <模式> | end <lead>
 ```
 
 `start` 用 `--preset` 指定预设团队（写名称、id 或能唯一区分的名称开头；任何项目都能用，没有团队文件的项目也可以），或用 `--team` 指定项目里的团队文件（没有同名团队文件时也接受预设名），另外支持 `--mode`、`--language` 和 `--worktree <名称>`（新建 worktree）。两者都不写时，用项目里唯一的团队，否则用设置里的「@team 默认团队」；`<lead>` 是 `start` 打印的 id，写前缀即可。任何命令加 `--json` 输出 JSON。这样启动的会话和面板里启动的完全一样，会出现在 Ensemble 面板和运行报告里。命令通过只有你本人能打开的 socket 与插件通信，需要 Orca 正在运行。
+
+`presets save <团队文件>` 在终端里把团队文件存为预设：路径相对于运行命令的目录（也可写绝对路径），文件按团队编辑器的规则校验（不合格会被拒绝并列出问题），已有同名预设（名称取 `--name`，否则取团队名，再否则取文件名）时更新它而不是再加一个。`--no-roles` 不保存固定角色（它们的目录只属于一个项目），保留协调器和候选成员。`presets rm` 删除用完整名称或 id 指定的预设；用它启动过的会话仍保留各自的团队副本。
 
 ### 原理
 
