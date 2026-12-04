@@ -50,7 +50,7 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
   - **Chat or terminal**: for an agent Orca can open as a chat, each runtime (lead, role, candidate) has an **Opens as** choice: **Chat (GUI)**, Orca's own chat client, or **Terminal (CLI)**. claude, codex, grok, cursor, kimi and copilot default to a chat; pi and opencode default to a terminal, because a pi chat starts and stays idle on Orca 1.4.261. Where Orca refuses a chat, the agent starts in a terminal instead and the run says so. A chat has no PATH from the launch hook, so its first message carries the `agent-team` command's full path, and the plugin's messages reach it as Orca mail.
   - **Models from Orca**: each model list offers the models Orca's own model picker shows for that agent, the ones of the account or gateway it runs on, with each model's name (for example `group/auto-claude-opus[1m]` · Claude Opus). The effort list follows the chosen model (Codex models that take `ultra` offer it). When Orca has no list for an agent yet, opening the list asks Orca to make one, as its picker does; an agent Orca can't list (not installed or signed in) keeps the plugin's suggestions, and the list says where it came from. Any model id can still be typed.
   - **pi models**: Orca passes pi only a `provider/id` model (`pi --list-models` lists them, with the provider). One provider's model can be written bare (`deepseek-v4.1-flash`) and is completed at start; the editor warns and names the choices otherwise. On an Orca that can't give pi a model at launch (before 1.4.261), a pi member starts in a terminal and the plugin adds pi's own `--model` and `--thinking` to its command line.
-- **Run report**: a full-width tab per run: the data-flow diagram, members, a Kanban task board, the brief, plans, a chat-like team board with read progress, file claims; for delegation the split, sub-agent contexts, reports and summary.
+- **Run report**: a full-width tab per run: the data-flow diagram, members, a Kanban task board, the brief, plans, a chat-like team board with read progress, file claims; for delegation the split, sub-agent contexts, reports and summary. **Open in browser** (in the panel, or `orca-ensemble report <lead> --browser`) shows the same live report in a tab of your default browser, served by the plugin on 127.0.0.1 under a random key that changes when Orca restarts; there it can show the run and focus agents in Orca, nothing more.
 - **`@team` in Orca's own new agent**: start any agent in terminal mode with a first prompt such as
 
   ```
@@ -75,6 +75,7 @@ orca-ensemble wait <lead>          # until the lead replies, a brief waits for c
 orca-ensemble say <lead> "Keep the toggle in Appearance"     # answer the lead, as the person
 orca-ensemble confirm <lead>       # confirm a team-mode brief (as the panel's Confirm)
 orca-ensemble report <lead>        # the run: brief, tasks, what each member did
+orca-ensemble report <lead> --browser   # the live run report in a browser tab
 orca-ensemble sessions | status <lead> | mode <lead> <mode> | end <lead>
 ```
 
@@ -198,7 +199,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
   - **图形界面或命令行**：对 Orca 能以聊天打开的智能体，协调器、角色和候选成员各有一个**打开方式**选项：**图形界面**（Orca 自带的聊天客户端）或**命令行**（终端）。claude、codex、grok、cursor、kimi、copilot 默认图形界面；pi 和 opencode 默认命令行，因为在 Orca 1.4.261 上 pi 的聊天会启动后不干活。选图形界面但 Orca 打不开时，会改用终端启动，运行结果里会写明。聊天没有启动钩子给的 PATH，所以它的第一条消息里带着 `agent-team` 的完整路径，插件给它的消息以 Orca 邮件送达。
   - **模型来自 Orca**：每个模型下拉列出的是 Orca 自己的模型选择器为该智能体显示的模型，也就是它所用账号或网关接入的模型，并附模型名称（例如 `group/auto-claude-opus[1m]` · Claude Opus）。推理强度跟随所选模型（支持 `ultra` 的 Codex 模型会多出这一档）。Orca 还没有某个智能体的列表时，打开下拉会请 Orca 去列，和它自己的选择器一样；Orca 列不出来的智能体（没装或没登录）保留插件自带的建议值，列表底部会注明来源。也可以直接输入任意模型 id。
   - **pi 的模型**：Orca 只把 `provider/id` 形式的模型交给 pi（`pi --list-models` 里有，前面是 provider）。只有一个 provider 有的模型可以只写模型名（如 `deepseek-v4.1-flash`），启动时自动补全；否则编辑器会提示并列出可选值。在无法在启动时给 pi 指定模型的 Orca（1.4.261 之前）上，pi 成员改用终端启动，插件把 pi 自己的 `--model` 和 `--thinking` 加到它的命令行上。
-- **运行报告**：每次运行一个全宽页面：数据流图、成员、看板式任务板、需求简报、计划审批、带已读进度的聊天式黑板、文件认领；委派模式下是任务拆分、子智能体上下文、结果汇报和汇总。
+- **运行报告**：每次运行一个全宽页面：数据流图、成员、看板式任务板、需求简报、计划审批、带已读进度的聊天式黑板、文件认领；委派模式下是任务拆分、子智能体上下文、结果汇报和汇总。**在浏览器中打开**（面板里，或 `orca-ensemble report <lead> --browser`）在默认浏览器的标签页里显示同一份实时报告，由插件在 127.0.0.1 上提供，地址带一个随机密钥，Orca 重启后会变；在那里只能查看运行和在 Orca 里聚焦智能体。
 - **在 Orca 自带的新建 agent 里用 `@team`**：以终端模式新建任意 agent，第一条消息这样写：
 
   ```
@@ -223,6 +224,7 @@ orca-ensemble wait <lead>          # 等到协调器回复、简报待确认，�
 orca-ensemble say <lead> "开关放在外观设置里"                 # 以用户身份回复协调器
 orca-ensemble confirm <lead>       # 确认团队模式的需求简报（等同面板里的「确认」）
 orca-ensemble report <lead>        # 运行情况：简报、任务、每个成员做了什么
+orca-ensemble report <lead> --browser   # 在浏览器标签页里查看实时运行报告
 orca-ensemble sessions | status <lead> | mode <lead> <模式> | end <lead>
 ```
 

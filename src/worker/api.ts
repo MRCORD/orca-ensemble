@@ -31,6 +31,8 @@ export interface ApiDeps {
   problems(): string[];
   /** The platform the worker and its agents run on; the worker's own unless a test sets it. */
   platform?: NodeJS.Platform;
+  /** The run report in a browser tab: its URL (null until the worker's web server listens) and how to open a URL. */
+  browser?: { reportUrl(runId: string): string | null; open(url: string): Promise<void> };
 }
 
 export function runView(run: Run, memberOf: (agentId: string) => { agent: string; model?: string } | undefined = () => undefined): RunView {
@@ -369,6 +371,20 @@ export function createApi(deps: ApiDeps) {
     return { ok: false, error: "Orca could not open the run report." };
   }
 
+  /** The run report's address for a browser tab; opens it in the default browser unless `open` is false. */
+  async function openReportInBrowser(input: { runId: string; open?: boolean }): Promise<{ ok: boolean; url?: string; error?: string }> {
+    if (!store.get(input.runId)) return { ok: false, error: "The run was not found." };
+    const url = deps.browser?.reportUrl(input.runId);
+    if (!url) return { ok: false, error: "The browser report is not available yet; try again in a moment." };
+    if (input.open === false) return { ok: true, url };
+    try {
+      await deps.browser!.open(url);
+      return { ok: true, url };
+    } catch (error) {
+      return { ok: false, url, error: `The browser could not be opened: ${String(error)}` };
+    }
+  }
+
   /** Opens a file of the checkout at `root` in Orca (a team file opens in the team editor). */
   async function openFileAt(root: string, file: string): Promise<{ ok: boolean; error?: string }> {
     const workspaces = await adapter.listWorkspaces().catch(() => []);
@@ -419,6 +435,7 @@ export function createApi(deps: ApiDeps) {
     setMode,
     confirmBrief,
     openReport,
+    openReportInBrowser,
     start,
     adopt,
     focus: async ({ terminalId }: { terminalId: string }) => {

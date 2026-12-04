@@ -536,6 +536,7 @@ export const STRINGS = {
    "noMembers": "No members started yet.",
    "focus": "Show terminal",
    "openReport": "Open full report",
+   "openInBrowser": "Open in browser",
    "runs": "Runs ({{count}})",
    "state": {
     "working": "working",
@@ -1151,6 +1152,7 @@ export const STRINGS = {
    "noMembers": "还没有启动成员。",
    "focus": "查看终端",
    "openReport": "打开完整报告",
+   "openInBrowser": "在浏览器中打开",
    "runs": "运行（{{count}}）",
    "state": {
     "working": "工作中",

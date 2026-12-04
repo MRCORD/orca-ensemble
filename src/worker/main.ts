@@ -19,6 +19,7 @@ import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, privateSocketFolder } from "./listen";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
+import { openInBrowser, startWebServer } from "./web";
 
 const pluginRoot = (() => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -47,8 +48,21 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
 
+  // ----- The run report in a browser tab: the report's own API calls, over HTTP on 127.0.0.1 (see web.ts). Only these:
+  // a URL in a browser's history must not be able to start agents or change teams.
+  const browserCalls: Record<string, true> = { runDetail: true, focus: true };
+  const web = startWebServer({
+    reportHtml: join(pluginRoot, "dist", "run-report.html"),
+    handler: (name) => {
+      if (!Object.hasOwn(browserCalls, name)) return undefined;
+      const handler = (api as Record<string, unknown>)[name] as (input: unknown) => unknown;
+      return async (input) => handler(input);
+    },
+    log: (message) => orca.log(message),
+  });
+
   // ----- Panels: one request handler per API method; changes are pushed so panels refresh.
-  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems });
+  const api = createApi({ adapter, store, settings, locale: () => locale, problems: () => problems, browser: { reportUrl: web.reportUrl, open: (url) => openInBrowser(url) } });
   for (const [name, handler] of Object.entries(api)) {
     orca.panels.handle(`api.${name}`, async (input: { locale?: string } & Record<string, unknown>) => {
       if (input && typeof input.locale === "string") locale = input.locale;
@@ -70,6 +84,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       } catch {
         // No panel open.
       }
+      web.post("changed", { runs });
       void updateStatusBar();
     }, 400);
   };
@@ -188,6 +203,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    web.close();
     removeCurrent(homedir(), process.pid);
   });
 }

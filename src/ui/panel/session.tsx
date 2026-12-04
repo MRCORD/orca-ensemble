@@ -161,7 +161,10 @@ function RunSection({ lead }: { lead: LeadView }) {
     <div className="stack" style={{ "--gap": "8px" } as CSSProperties}>
       <RunOverview run={run} pending={lead.pendingBrief} onOpen={setPage} onFocusAgent={(terminalId) => void call("focus", { terminalId })} />
       <div className="row between">
-        <Button icon="external" size="sm" onClick={() => void call("openReport", { runId: run.id })}>{t("app.openReport")}</Button>
+        <div className="row" style={{ "--gap": "6px" } as CSSProperties}>
+          <Button icon="external" size="sm" onClick={() => void call("openReport", { runId: run.id })}>{t("app.openReport")}</Button>
+          <Button icon="external" size="sm" variant="ghost" onClick={() => void call("openReportInBrowser", { runId: run.id }).then((result) => { if (!result.ok) console.warn("[ensemble] browser report:", result.error); }, (error) => console.warn("[ensemble] browser report:", error))}>{t("app.openInBrowser")}</Button>
+        </div>
         {lead.runCount > 1 ? <span className="tiny muted">{t("app.runs", { count: lead.runCount })}</span> : null}
       </div>
     </div>

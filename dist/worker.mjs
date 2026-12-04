@@ -7,7 +7,7 @@ var __export = (target, all) => {
 
 // src/worker/main.ts
 import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync2 } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createServer2 } from "node:net";
 import { homedir as homedir5 } from "node:os";
 import { dirname as dirname5, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11393,6 +11393,18 @@ ${prompt}`, surface: "terminal" });
     }
     return { ok: false, error: "Orca could not open the run report." };
   }
+  async function openReportInBrowser(input) {
+    if (!store2.get(input.runId)) return { ok: false, error: "The run was not found." };
+    const url = deps.browser?.reportUrl(input.runId);
+    if (!url) return { ok: false, error: "The browser report is not available yet; try again in a moment." };
+    if (input.open === false) return { ok: true, url };
+    try {
+      await deps.browser.open(url);
+      return { ok: true, url };
+    } catch (error2) {
+      return { ok: false, url, error: `The browser could not be opened: ${String(error2)}` };
+    }
+  }
   async function openFileAt(root, file) {
     const workspaces = await adapter.listWorkspaces().catch(() => []);
     const row = workspaces.find((entry) => entry.path === root);
@@ -11442,6 +11454,7 @@ ${prompt}`, focus: false });
     setMode,
     confirmBrief,
     openReport,
+    openReportInBrowser,
     start,
     adopt,
     focus: async ({ terminalId }) => {
@@ -11543,7 +11556,8 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
   ${CLIENT_BIN} say <lead> <message>             Send the lead a message, as the person it works for
   ${CLIENT_BIN} confirm <lead>                   Confirm the brief and task plan waiting in team mode (as the panel's Confirm)
   ${CLIENT_BIN} mode <lead> <auto|team|delegation|none>   Switch the session's mode (until auto has chosen)
-  ${CLIENT_BIN} report <lead|run> [--open]       The run: brief, tasks, members and their results; --open shows it in Orca
+  ${CLIENT_BIN} report <lead|run> [--open] [--browser]   The run: brief, tasks, members and their results; --open shows it
+                                                 in Orca, --browser in a tab of your default browser (live)
   ${CLIENT_BIN} end <lead>                       End the session (its agents keep running in Orca)
 
   Add --json to any command for JSON. <path> is a project or workspace folder Orca knows; <lead> is the id \`start\`
@@ -11813,6 +11827,11 @@ async function handleClient(request, deps) {
       const run = await api.runDetail({ runId });
       if (!run) return fail2(typeof found === "string" ? found : `No run ${runId}.`);
       if (flags.open) await api.openReport({ runId: run.id });
+      if (flags.browser) {
+        const opened = await api.openReportInBrowser({ runId: run.id });
+        if (!opened.ok) return fail2(opened.error ?? "The report could not be opened in the browser.");
+        return ok2([...reportLines(run), "", `Opened in the browser: ${opened.url}`], { run, url: opened.url });
+      }
       return ok2(reportLines(run), { run });
     }
     case "end": {
@@ -12079,6 +12098,152 @@ function listenRetrying(server, path, log, attempts = 20, delayMs = 500) {
   server.listen(path);
 }
 
+// src/worker/web.ts
+import { execFile as execFile2 } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile as readFile5 } from "node:fs/promises";
+import { createServer } from "node:http";
+function openInBrowser(url, platform2 = process.platform) {
+  const [command, args] = platform2 === "darwin" ? ["open", [url]] : platform2 === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+  return new Promise((resolve, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve()));
+}
+var MAX_BODY = 1024 * 1024;
+function frameShim(base, runId) {
+  const link = JSON.stringify({ agentTeamRun: runId });
+  return `<script>(() => {
+  const base = ${JSON.stringify(base)};
+  const listeners = new Map();
+  const events = new EventSource(base + "/events");
+  events.addEventListener("message", (message) => {
+    let parsed;
+    try { parsed = JSON.parse(message.data); } catch { return; }
+    for (const handler of listeners.get(parsed.event) ?? []) handler(parsed.data);
+  });
+  const subscribe = (name, handler) => {
+    const set = listeners.get(name) ?? new Set();
+    set.add(handler);
+    listeners.set(name, set);
+    return { dispose: () => set.delete(handler) };
+  };
+  const none = { dispose() {} };
+  const document = { version: 1, readOnly: true, content: { kind: "text", text: ${JSON.stringify(link)} } };
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const scheme = () => { window.document.documentElement.classList.toggle("light", !dark.matches); window.document.documentElement.classList.toggle("dark", dark.matches); };
+  scheme();
+  dark.addEventListener("change", scheme);
+  window.orca = Object.freeze({
+    api: { major: 1, minor: 9 },
+    locale: navigator.language,
+    host: { call: () => Promise.reject(new Error("Not available in a browser tab.")), has: () => false },
+    plugin: {
+      request: async (name, input) => {
+        const response = await fetch(base + "/api/" + encodeURIComponent(name), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input ?? {}) });
+        const text = await response.text();
+        if (!response.ok) throw new Error(text || response.statusText);
+        return text ? JSON.parse(text) : null;
+      },
+      on: subscribe,
+    },
+    on: () => none,
+    shell: { openExternal: async (url) => ({ opened: !!window.open(url, "_blank", "noopener") }) },
+    document: { get: async () => document, onDidChange: () => none, applyEdit: () => Promise.reject(new Error("The report is read-only here.")) },
+  });
+})();</script>`;
+}
+function reportPage(html, base, runId) {
+  const at = html.indexOf("<script>");
+  if (at < 0) throw new Error("The run report page has no script.");
+  return html.slice(0, at) + frameShim(base, runId) + html.slice(at);
+}
+function sameToken(given, token) {
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+async function readBody(request) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new Error("The request is too large.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+function send(response, status, type, body) {
+  response.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+  response.end(body);
+}
+function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
+  const clients = /* @__PURE__ */ new Set();
+  let port = null;
+  const server = createServer((request, response) => {
+    void route(request, response).catch((error2) => {
+      deps.log(`browser report: ${String(error2)}`);
+      if (!response.headersSent) send(response, 500, "text/plain; charset=utf-8", "The plugin could not answer.");
+      else response.end();
+    });
+  });
+  async function route(request, response) {
+    if (port === null || request.headers.host !== `127.0.0.1:${port}`) return send(response, 403, "text/plain; charset=utf-8", "Forbidden.");
+    const url = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+    const [given, kind, ...rest] = url.pathname.split("/").filter(Boolean);
+    if (!given || !sameToken(given, token)) return send(response, 404, "text/plain; charset=utf-8", "Not found.");
+    const base = `/${token}`;
+    if (request.method === "GET" && kind === "report" && rest.length === 1) {
+      const runId = decodeURIComponent(rest[0]);
+      const html = await readFile5(deps.reportHtml, "utf8");
+      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId));
+    }
+    if (request.method === "GET" && kind === "events" && rest.length === 0) {
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      response.write(": connected\n\n");
+      clients.add(response);
+      request.on("close", () => clients.delete(response));
+      return;
+    }
+    if (request.method === "POST" && kind === "api" && rest.length === 1) {
+      const name2 = decodeURIComponent(rest[0]);
+      const handler = name2.startsWith("api.") ? deps.handler(name2.slice(4)) : void 0;
+      if (!handler) return send(response, 404, "text/plain; charset=utf-8", `No request ${name2}.`);
+      if (!String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(response, 415, "text/plain; charset=utf-8", "JSON only.");
+      const text2 = await readBody(request);
+      const input = text2 ? JSON.parse(text2) : {};
+      return send(response, 200, "application/json; charset=utf-8", JSON.stringify(toJson(await handler(input)) ?? null));
+    }
+    return send(response, 404, "text/plain; charset=utf-8", "Not found.");
+  }
+  server.on("error", (error2) => deps.log(`browser report: ${String(error2)}`));
+  const ready = new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      port = server.address().port;
+      resolve();
+    });
+  });
+  ready.catch(() => void 0);
+  const ping = setInterval(() => {
+    for (const client of clients) client.write(": ping\n\n");
+  }, 25e3);
+  ping.unref?.();
+  return {
+    ready,
+    reportUrl: (runId) => port === null ? null : `http://127.0.0.1:${port}/${token}/report/${encodeURIComponent(runId)}`,
+    post(event, data) {
+      const line = `data: ${JSON.stringify({ event, data })}
+
+`;
+      for (const client of clients) client.write(line);
+    },
+    close() {
+      clearInterval(ping);
+      for (const client of clients) client.end();
+      clients.clear();
+      server.close();
+    }
+  };
+}
+
 // src/worker/main.ts
 var pluginRoot = (() => {
   const here = dirname5(fileURLToPath(import.meta.url));
@@ -12102,7 +12267,17 @@ async function activate(orca2) {
     const language = read.language === "zh" || read.language === "en" ? read.language : "auto";
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
-  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems });
+  const browserCalls = { runDetail: true, focus: true };
+  const web = startWebServer({
+    reportHtml: join10(pluginRoot, "dist", "run-report.html"),
+    handler: (name2) => {
+      if (!Object.hasOwn(browserCalls, name2)) return void 0;
+      const handler = api[name2];
+      return async (input) => handler(input);
+    },
+    log: (message) => orca2.log(message)
+  });
+  const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { reportUrl: web.reportUrl, open: (url) => openInBrowser(url) } });
   for (const [name2, handler] of Object.entries(api)) {
     orca2.panels.handle(`api.${name2}`, async (input) => {
       if (input && typeof input.locale === "string") locale = input.locale;
@@ -12122,6 +12297,7 @@ async function activate(orca2) {
         orca2.panels.post("changed", { runs });
       } catch {
       }
+      web.post("changed", { runs });
       void updateStatusBar();
     }, 400);
   };
@@ -12220,6 +12396,7 @@ async function activate(orca2) {
     stopSweep();
     clearInterval(liveness);
     server.close();
+    web.close();
     removeCurrent(homedir5(), process.pid);
   });
 }
@@ -12231,7 +12408,7 @@ function serveShim(path, handle, log) {
   const problem = privateSocketFolder(path);
   if (problem) {
     log(`agent-team socket: not served at ${path}: ${problem}`);
-    return createServer();
+    return createServer2();
   }
   if (process.platform !== "win32") {
     try {
@@ -12239,7 +12416,7 @@ function serveShim(path, handle, log) {
     } catch {
     }
   }
-  const server = createServer((socket) => {
+  const server = createServer2((socket) => {
     let buffer = "";
     let request = null;
     let next = 1;

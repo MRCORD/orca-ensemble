@@ -79,7 +79,8 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
   ${CLIENT_BIN} say <lead> <message>             Send the lead a message, as the person it works for
   ${CLIENT_BIN} confirm <lead>                   Confirm the brief and task plan waiting in team mode (as the panel's Confirm)
   ${CLIENT_BIN} mode <lead> <auto|team|delegation|none>   Switch the session's mode (until auto has chosen)
-  ${CLIENT_BIN} report <lead|run> [--open]       The run: brief, tasks, members and their results; --open shows it in Orca
+  ${CLIENT_BIN} report <lead|run> [--open] [--browser]   The run: brief, tasks, members and their results; --open shows it
+                                                 in Orca, --browser in a tab of your default browser (live)
   ${CLIENT_BIN} end <lead>                       End the session (its agents keep running in Orca)
 
   Add --json to any command for JSON. <path> is a project or workspace folder Orca knows; <lead> is the id \`start\`
@@ -396,6 +397,11 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const run = await api.runDetail({ runId });
       if (!run) return fail(typeof found === "string" ? found : `No run ${runId}.`);
       if (flags.open) await api.openReport({ runId: run.id });
+      if (flags.browser) {
+        const opened = await api.openReportInBrowser({ runId: run.id });
+        if (!opened.ok) return fail(opened.error ?? "The report could not be opened in the browser.");
+        return ok([...reportLines(run), "", `Opened in the browser: ${opened.url}`], { run, url: opened.url });
+      }
       return ok(reportLines(run), { run });
     }
 
