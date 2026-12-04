@@ -1376,7 +1376,7 @@ __export(prompt_exports, {
   verdictLine: () => verdictLine
 });
 
-// node_modules/zod/v4/core/util.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -2232,7 +2232,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// node_modules/zod/v4/core/core.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -2350,7 +2350,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// node_modules/zod/v4/core/errors.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2465,7 +2465,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// node_modules/zod/v4/core/parse.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2613,7 +2613,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// node_modules/zod/v4/core/regexes.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2671,7 +2671,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// node_modules/zod/v4/core/checks.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2991,7 +2991,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// node_modules/zod/v4/core/doc.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -3032,14 +3032,14 @@ ${content.join("\n")}
   }
 };
 
-// node_modules/zod/v4/core/versions.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// node_modules/zod/v4/core/schemas.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4451,7 +4451,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// node_modules/zod/v4/core/memoizer.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4725,7 +4725,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// node_modules/zod/v4/locales/en.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4850,7 +4850,7 @@ function en_default() {
   };
 }
 
-// node_modules/zod/v4/core/registries.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4898,7 +4898,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/zod/v4/core/api.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5406,7 +5406,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// node_modules/zod/v4/core/to-json-schema.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5936,7 +5936,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// node_modules/zod/v4/core/json-schema-processors.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6684,7 +6684,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// node_modules/zod/v4/classic/errors.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6729,7 +6729,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// node_modules/zod/v4/classic/parse.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6743,7 +6743,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// node_modules/zod/v4/classic/schemas.js
+// ../../../Users/oscar-rivas/Github/00ACTIVE/forks/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -12103,6 +12103,12 @@ import { execFile as execFile2 } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile as readFile5 } from "node:fs/promises";
 import { createServer } from "node:http";
+var BROWSER_CALLS = { runDetail: true, focus: true };
+function browserHandler(api, name2) {
+  if (!Object.hasOwn(BROWSER_CALLS, name2)) return void 0;
+  const handler = api[name2];
+  return typeof handler === "function" ? async (input) => handler(input) : void 0;
+}
 function openInBrowser(url, platform2 = process.platform) {
   const [command, args] = platform2 === "darwin" ? ["open", [url]] : platform2 === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   return new Promise((resolve, reject) => execFile2(command, args, (error2) => error2 ? reject(error2) : resolve()));
@@ -12170,8 +12176,10 @@ async function readBody(request) {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-function send(response, status, type, body) {
-  response.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+var BASE_HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" };
+var PAGE_HEADERS = { "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'", "x-frame-options": "DENY" };
+function send(response, status, type, body, extra = {}) {
+  response.writeHead(status, { "content-type": type, ...BASE_HEADERS, ...extra });
   response.end(body);
 }
 function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
@@ -12193,10 +12201,10 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]);
       const html = await readFile5(deps.reportHtml, "utf8");
-      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId));
+      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
-      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
       response.write(": connected\n\n");
       clients.add(response);
       request.on("close", () => clients.delete(response));
@@ -12208,7 +12216,12 @@ function startWebServer(deps, token = randomBytes(24).toString("base64url")) {
       if (!handler) return send(response, 404, "text/plain; charset=utf-8", `No request ${name2}.`);
       if (!String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(response, 415, "text/plain; charset=utf-8", "JSON only.");
       const text2 = await readBody(request);
-      const input = text2 ? JSON.parse(text2) : {};
+      let input;
+      try {
+        input = text2 ? JSON.parse(text2) : {};
+      } catch {
+        return send(response, 400, "text/plain; charset=utf-8", "The body is not JSON.");
+      }
       return send(response, 200, "application/json; charset=utf-8", JSON.stringify(toJson(await handler(input)) ?? null));
     }
     return send(response, 404, "text/plain; charset=utf-8", "Not found.");
@@ -12267,14 +12280,9 @@ async function activate(orca2) {
     const language = read.language === "zh" || read.language === "en" ? read.language : "auto";
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
-  const browserCalls = { runDetail: true, focus: true };
   const web = startWebServer({
     reportHtml: join10(pluginRoot, "dist", "run-report.html"),
-    handler: (name2) => {
-      if (!Object.hasOwn(browserCalls, name2)) return void 0;
-      const handler = api[name2];
-      return async (input) => handler(input);
-    },
+    handler: (name2) => browserHandler(api, name2),
     log: (message) => orca2.log(message)
   });
   const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems, browser: { reportUrl: web.reportUrl, open: (url) => openInBrowser(url) } });

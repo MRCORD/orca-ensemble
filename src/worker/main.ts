@@ -19,7 +19,7 @@ import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, privateSocketFolder } from "./listen";
 import { Store } from "./store";
 import { teamOfLead } from "./teams";
-import { openInBrowser, startWebServer } from "./web";
+import { browserHandler, openInBrowser, startWebServer } from "./web";
 
 const pluginRoot = (() => {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -48,16 +48,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
 
-  // ----- The run report in a browser tab: the report's own API calls, over HTTP on 127.0.0.1 (see web.ts). Only these:
-  // a URL in a browser's history must not be able to start agents or change teams.
-  const browserCalls: Record<string, true> = { runDetail: true, focus: true };
+  // ----- The run report in a browser tab: only the report's own API calls (BROWSER_CALLS), over HTTP on 127.0.0.1.
   const web = startWebServer({
     reportHtml: join(pluginRoot, "dist", "run-report.html"),
-    handler: (name) => {
-      if (!Object.hasOwn(browserCalls, name)) return undefined;
-      const handler = (api as Record<string, unknown>)[name] as (input: unknown) => unknown;
-      return async (input) => handler(input);
-    },
+    handler: (name) => browserHandler(api, name),
     log: (message) => orca.log(message),
   });
 

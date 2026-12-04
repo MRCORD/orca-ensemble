@@ -3,7 +3,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { startWebServer, type WebServer } from "../src/worker/web";
+import { browserHandler, startWebServer, type WebServer } from "../src/worker/web";
 
 const TOKEN = "t0ken-for-tests-0123456789abcdef";
 
@@ -59,6 +59,34 @@ describe("the browser report server", () => {
     expect(ok).toEqual({ status: 200, body: JSON.stringify({ echoed: { runId: "R1" } }) });
     expect((await hit(`${api}api.start`, { method: "POST", type: "application/json", body: "{}" })).status).toBe(404);
     expect((await hit(`${api}api.runDetail`, { method: "POST", type: "text/plain", body: "{}" })).status).toBe(415);
+    expect((await hit(`${api}api.runDetail`, { method: "POST", type: "application/json", body: "{not json" })).status).toBe(400);
+  });
+
+  it("serves a browser only the report's calls, never the ones that start, send or edit", async () => {
+    const called: string[] = [];
+    const names = ["runDetail", "focus", "start", "confirmBrief", "endSession", "say", "saveTeam", "setMode", "openReportInBrowser", "constructor", "toString"];
+    const api = Object.fromEntries(names.map((name) => [name, (input: unknown) => (called.push(name), input)]));
+    const served = names.filter((name) => browserHandler(api, name));
+    expect(served).toEqual(["runDetail", "focus"]);
+    await browserHandler(api, "focus")!({ terminalId: "t1" });
+    expect(called).toEqual(["focus"]);
+  });
+
+  it("sends the page with a policy that keeps it unframed and talking only to this server", async () => {
+    const url = await listening(start());
+    const target = new URL(url);
+    const headers = await new Promise<Record<string, string | string[] | undefined>>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: target.port, path: target.pathname, headers: { host: target.host } }, (res) => {
+        res.resume();
+        resolve(res.headers);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(headers["x-frame-options"]).toBe("DENY");
+    expect(headers["content-security-policy"]).toContain("connect-src 'self'");
+    expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(headers["referrer-policy"]).toBe("no-referrer");
   });
 
   it("streams the worker's change events to open reports", async () => {

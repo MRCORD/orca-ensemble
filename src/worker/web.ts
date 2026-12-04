@@ -13,6 +13,17 @@ import { toJson } from "../shared/json";
 /** A request handler of the frames' API (`api.<name>`), as the panel calls it. */
 export type WebHandler = (input: unknown) => Promise<unknown>;
 
+/** The calls the run report makes (`call(...)` in src/ui/run*), the only ones served to a browser: reading a run and
+ *  focusing an agent in Orca. Starting sessions, confirming briefs, sending text and editing teams stay in Orca. */
+export const BROWSER_CALLS: Readonly<Record<string, true>> = { runDetail: true, focus: true };
+
+/** The handler a browser may call for `name`, from the frames' API; undefined for any call outside BROWSER_CALLS. */
+export function browserHandler(api: Readonly<Record<string, unknown>>, name: string): WebHandler | undefined {
+  if (!Object.hasOwn(BROWSER_CALLS, name)) return undefined;
+  const handler = api[name];
+  return typeof handler === "function" ? async (input) => (handler as (input: unknown) => unknown)(input) : undefined;
+}
+
 export interface WebDeps {
   /** The built run report page (dist/run-report.html). */
   reportHtml: string;
@@ -108,8 +119,12 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function send(response: ServerResponse, status: number, type: string, body: string): void {
-  response.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+/** Headers for every answer; the page itself also may not be framed, and loads nothing but its inline code and this server. */
+const BASE_HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" };
+const PAGE_HEADERS = { "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'", "x-frame-options": "DENY" };
+
+function send(response: ServerResponse, status: number, type: string, body: string, extra: Record<string, string> = {}): void {
+  response.writeHead(status, { "content-type": type, ...BASE_HEADERS, ...extra });
   response.end(body);
 }
 
@@ -135,10 +150,10 @@ export function startWebServer(deps: WebDeps, token: string = randomBytes(24).to
     if (request.method === "GET" && kind === "report" && rest.length === 1) {
       const runId = decodeURIComponent(rest[0]!);
       const html = await readFile(deps.reportHtml, "utf8");
-      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId));
+      return send(response, 200, "text/html; charset=utf-8", reportPage(html, base, runId), PAGE_HEADERS);
     }
     if (request.method === "GET" && kind === "events" && rest.length === 0) {
-      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      response.writeHead(200, { "content-type": "text/event-stream", ...BASE_HEADERS, connection: "keep-alive" });
       response.write(": connected\n\n");
       clients.add(response);
       request.on("close", () => clients.delete(response));
@@ -151,7 +166,12 @@ export function startWebServer(deps: WebDeps, token: string = randomBytes(24).to
       // A JSON body only: a form or a plain-text post from another page can't be sent as JSON without a preflight.
       if (!String(request.headers["content-type"] ?? "").startsWith("application/json")) return send(response, 415, "text/plain; charset=utf-8", "JSON only.");
       const text = await readBody(request);
-      const input: unknown = text ? JSON.parse(text) : {};
+      let input: unknown;
+      try {
+        input = text ? JSON.parse(text) : {};
+      } catch {
+        return send(response, 400, "text/plain; charset=utf-8", "The body is not JSON.");
+      }
       return send(response, 200, "application/json; charset=utf-8", JSON.stringify(toJson(await handler(input)) ?? null));
     }
     return send(response, 404, "text/plain; charset=utf-8", "Not found.");
