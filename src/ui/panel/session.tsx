@@ -22,7 +22,7 @@ function stateLabel(lead: LeadView): string {
   return t(`app.state.${lead.state}`);
 }
 
-function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
+function SessionCard({ lead, elsewhere, refresh }: { lead: LeadView; elsewhere: boolean; refresh(): void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const setMode = (mode: TeamMode) => {
@@ -44,6 +44,7 @@ function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
             <span className="h3 ellipsis">{lead.teamTitle}</span>
             {lead.team.preset ? <Badge tone="var(--c-split)">{lead.team.preset.name}</Badge> : null}
           </div>
+          <span className="tiny muted ellipsis row" style={{ "--gap": "4px" } as CSSProperties}><Icon name="folder" size={11} />{lead.workspaceName}</span>
           <span className="tiny muted ellipsis">
             {t("app.lead")} · {runtimeLabel(lead.team.lead)} · {lead.source === "preset" ? t("app.start.fromPreset") : lead.source === "inline" ? "inline" : lead.source}
           </span>
@@ -56,6 +57,13 @@ function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
           {!lead.ended ? <Button icon="terminal" size="sm" variant="ghost" title={t("app.focus")} onClick={() => void call("focus", { terminalId: lead.terminalId })} /> : null}
         </div>
       </div>
+      {elsewhere && !lead.ended ? (
+        <div className="callout row small" style={{ ...tone("var(--warn)"), "--gap": "8px" } as CSSProperties}>
+          <Icon name="info" size={13} style={{ color: "var(--warn)", flex: "none" }} />
+          <span className="grow">{t("app.elsewhere", { workspace: lead.workspaceName })}</span>
+          <Button size="sm" onClick={() => void call("focus", { terminalId: lead.terminalId })}>{t("app.goThere")}</Button>
+        </div>
+      ) : null}
       <div className="stack" style={{ "--gap": "6px" } as CSSProperties}>
         <div className="row between">
           <span className="label">{t("mode.label")}</span>
@@ -70,6 +78,32 @@ function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
         />
         <span className="tiny muted">{lockedMode ? t("app.modeLocked", { mode: lockedMode }) : t(`mode.${lead.effective}Hint`)}</span>
         {error ? <span className="tiny bad">{t("app.modeSwitchFailed", { error })}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** Ends the session after a second, explicit click: its agents keep running in Orca, which the confirmation says. */
+function EndSession({ lead, refresh }: { lead: LeadView; refresh(): void }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!asking) return <Button size="sm" variant="ghost" icon="x" onClick={() => setAsking(true)}>{t("app.endSession")}</Button>;
+  const end = () => {
+    setBusy(true);
+    setError(null);
+    void call("endSession", { terminalId: lead.terminalId })
+      .then(() => { setAsking(false); refresh(); })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="callout stack small" style={{ ...tone("var(--bad)"), "--gap": "8px", flexBasis: "100%" } as CSSProperties}>
+      <span>{t("app.endConfirm")}</span>
+      {error ? <span className="tiny bad">{t("app.endFailed", { error })}</span> : null}
+      <div className="row" style={{ "--gap": "6px", justifyContent: "flex-end" } as CSSProperties}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsking(false)}>{t("editor.cancel")}</Button>
+        <Button size="sm" variant="danger" icon="x" disabled={busy} onClick={end}>{t("app.endSession")}</Button>
       </div>
     </div>
   );
@@ -198,18 +232,18 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
           ))}
         </select>
       ) : null}
-      <SessionCard lead={current} refresh={refresh} />
+      <SessionCard lead={current} elsewhere={current.path !== focusedPath} refresh={refresh} />
       <BriefCallout lead={current} refresh={refresh} />
       <Members lead={current} />
       <RunSection lead={current} />
       <Button size="sm" variant="ghost" icon="layers" onClick={() => openInBrowser()}>{t("app.allInBrowser")}</Button>
       <div className="sep" />
-      <div className="row between">
+      <div className="row between" style={{ "--gap": "8px", flexWrap: "wrap" } as CSSProperties}>
         <label className="row tiny muted" style={{ "--gap": "6px", cursor: "pointer" } as CSSProperties}>
           <input type="checkbox" checked={showEnded} onChange={(event) => setShowEnded(event.target.checked)} />
           {t("app.showEnded")}
         </label>
-        {current.ended ? null : <Button size="sm" variant="ghost" icon="x" onClick={() => void call("endSession", { terminalId: current.terminalId }).then(refresh)}>{t("app.endSession")}</Button>}
+        {current.ended ? null : <EndSession key={current.terminalId} lead={current} refresh={refresh} />}
       </div>
     </div>
   );

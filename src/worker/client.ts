@@ -469,7 +469,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const found = await lead(words[0]);
       if (typeof found === "string") return fail(found);
       await api.endSession({ terminalId: found.terminalId });
-      return ok([`Ended the session ${found.terminalId}. Its agents stay open in Orca.`], { ended: true });
+      return ok([`Ended the session ${found.terminalId} and closed its run. Its agents stay open in Orca.`], { ended: true });
     }
 
     default:

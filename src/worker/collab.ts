@@ -448,6 +448,24 @@ async function closeActive(leadId: string, lang: PromptLanguage): Promise<string
   return null;
 }
 
+/**
+ * Ends a lead's session, from the panel or `orca-ensemble end`: marks it ended and closes its active run, so the sweep
+ * stops moving it along and messaging its members, and settles the Orca dispatches its members still hold. The agents
+ * stay open in Orca; unlike the lead's own close, it doesn't wait for working members.
+ */
+export async function endLeadSession(leadId: string): Promise<void> {
+  await store.patchLead(leadId, { endedAt: now() });
+  const run = store.leadRun(leadId, true);
+  if (!run) return;
+  await store.mutate(run.id, (current) => ({ ...current, status: "closed", claims: [], updatedAt: now() }));
+  for (const member of run.members) {
+    const session = store.member(member.agentId);
+    if (!orchestra?.holds(session)) continue;
+    await orchestra.abandon(session.dispatchId).catch(() => false);
+    await store.patchMember(member.agentId, { dispatchId: undefined, orcaTaskId: undefined });
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Moving a run along
 
