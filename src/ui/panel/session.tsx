@@ -109,6 +109,17 @@ function EndSession({ lead, refresh }: { lead: LeadView; refresh(): void }) {
   );
 }
 
+/** What an ended session left behind: member worktrees still on disk, for the user to remove. */
+function WorktreesLeft({ lead }: { lead: LeadView }) {
+  if (!lead.ended || !lead.worktrees.length) return null;
+  return (
+    <div className="callout stack small" style={{ ...tone("var(--warn)"), "--gap": "4px" } as CSSProperties}>
+      <span>{t("app.worktreesLeft", { count: lead.worktrees.length })}</span>
+      {lead.worktrees.map((worktree) => <span key={worktree.path} className="tiny muted ellipsis" title={worktree.path}>{t("app.worktreeItem", { name: worktree.name, branch: worktree.branch })}</span>)}
+    </div>
+  );
+}
+
 function BriefCallout({ lead, refresh }: { lead: LeadView; refresh(): void }) {
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
   const pending = lead.pendingBrief;
@@ -233,6 +244,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
         </select>
       ) : null}
       <SessionCard lead={current} elsewhere={current.path !== focusedPath} refresh={refresh} />
+      <WorktreesLeft lead={current} />
       <BriefCallout lead={current} refresh={refresh} />
       <Members lead={current} />
       <RunSection lead={current} />

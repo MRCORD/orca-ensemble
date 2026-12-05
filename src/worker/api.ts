@@ -135,6 +135,7 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,
+    worktrees: deps.store.members().flatMap((member) => (member.leadTerminalId === lead.terminalId && member.worktree && !member.worktree.removedAt ? [{ name: member.worktree.name, branch: member.worktree.branch, path: member.worktree.path }] : [])),
   };
 }
 

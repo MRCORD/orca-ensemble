@@ -76,6 +76,7 @@ export const LEAD_TOOLS = {
   wait: `${TEAM_BIN} wait`,
   board: `${TEAM_BIN} board`,
   close: `${TEAM_BIN} close`,
+  release: `${TEAM_BIN} release`,
 } as const;
 
 /** Member commands, as agents type them. */

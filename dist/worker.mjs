@@ -59,7 +59,8 @@ var LEAD_TOOLS = {
   send: `${TEAM_BIN} send`,
   wait: `${TEAM_BIN} wait`,
   board: `${TEAM_BIN} board`,
-  close: `${TEAM_BIN} close`
+  close: `${TEAM_BIN} close`,
+  release: `${TEAM_BIN} release`
 };
 var MEMBER_TOOLS = {
   read: `${TEAM_BIN} read`,
@@ -258,6 +259,15 @@ function callerIs(handle) {
 }
 
 // src/worker/adapter.ts
+function pushStateOf(header) {
+  if (!header.startsWith("## ") || /^## (No commits yet|Initial commit|HEAD \(no branch\))/.test(header)) return "unknown";
+  if (!header.includes("...")) return "unpushed";
+  if (/\[[^\]]*\bgone\b/.test(header)) return "gone";
+  return /\[[^\]]*\bahead\b/.test(header) ? "unpushed" : "pushed";
+}
+function gitOut(dir, args) {
+  return new Promise((resolve2) => execFile("git", ["-C", dir, ...args], { timeout: 15e3 }, (error2, stdout) => resolve2(error2 ? null : String(stdout).trim())));
+}
 var LaunchRefused = class extends Error {
   constructor(reason, message) {
     super(message);
@@ -607,6 +617,26 @@ var OrcaAdapter = class _OrcaAdapter {
     const made = result?.worktree;
     if (!made?.id || !made.path || !made.branch) throw new Error("Orca did not report the new worktree.");
     return { id: made.id, path: made.path, branch: made.branch.replace(/^refs\/heads\//, "") };
+  }
+  /**
+   * Removes a member's worktree the way `git worktree remove` does: without `--force` and without `--delete-branch`, so
+   * Orca (and git) refuse a worktree with uncommitted changes and the local branch, with its commits, stays. Before
+   * removing, reads whether the branch was pushed. When Orca refuses, its message comes back and nothing changed.
+   */
+  async removeWorktree(input) {
+    const push = await this.pushState(input.path);
+    const head = await gitOut(input.path, ["rev-parse", "HEAD"]);
+    try {
+      await this.runCli(["worktree", "rm", "--worktree", `id:${input.id}`], 12e4);
+    } catch (error2) {
+      return { removed: false, message: error2 instanceof Error ? error2.message : String(error2) };
+    }
+    const still = await gitOut(input.repoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}`]);
+    return { removed: true, push, branch: { kept: still === null ? await gitOut(input.repoPath, ["rev-parse", "--git-dir"]) === null ? null : false : true, head } };
+  }
+  /** Whether the branch checked out in `path` is on its upstream, from `git status -sb`; "unknown" when git can't say. */
+  async pushState(path) {
+    return pushStateOf((await gitOut(path, ["status", "-sb"]) ?? "").split("\n")[0] ?? "");
   }
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle, title) {
@@ -1217,6 +1247,16 @@ function touchMember(run, agentId, now2) {
   const member = memberOf(run, agentId);
   if (!member || member.retired || member.state !== "done") return run;
   return updateMember(run, agentId, { state: "working", collected: false, dispatchedAt: new Date(Date.parse(now2) - 5e3).toISOString() }, now2);
+}
+function retireMember(run, agentId, now2) {
+  if (!memberOf(run, agentId)) return run;
+  return {
+    ...run,
+    updatedAt: now2,
+    members: run.members.map((member) => member.agentId === agentId ? { ...member, retired: true } : member),
+    tasks: run.tasks.map((task) => task.owner === agentId && task.state === "doing" ? { ...task, state: "todo", owner: null, ownerTitle: null, plan: null, returnedBy: agentId, updatedAt: now2 } : task),
+    claims: run.claims.filter((claim2) => claim2.agentId !== agentId)
+  };
 }
 var WORDS = {
   en: {
@@ -10679,6 +10719,46 @@ ${page.text}`));
       return ok(zh ? `已结束运行 ${run.id}「${run.title}」。${archiveMembers ? `已关闭 ${archived} 个成员的终端。${stopped ? stoppedNote : ""}` : ""}${open2.length ? `还有 ${open2.length} 个任务未完成：${ids}。` : ""}` : `Closed run ${run.id} "${run.title}".${archiveMembers ? ` Closed ${archived} member terminal${archived === 1 ? "" : "s"}.${stopped ? stoppedNote : ""}` : ""}${open2.length ? ` ${open2.length} task${open2.length === 1 ? " was" : "s were"} still open: ${ids}.` : ""}`);
     }
   });
+  const releaseTool = defineTool({
+    name: L.release,
+    title: tr("Release a worktree", "释放工作树"),
+    description: tr(
+      "Remove the worktree of a member that finished its task in its own worktree, once its work is merged. Refused while the member works or waits for input. It never forces: when Orca or git refuses (changes in the worktree), the message comes back and nothing changes. The branch is kept, and the result says whether it was pushed. The member is retired.",
+      "在成员的任务（在它自己的工作树里完成）合并之后，删除它的工作树。成员还在工作或在等待输入时会被拒绝。绝不强制删除：Orca 或 git 拒绝时（工作树里有改动），会返回它们的消息，且不改变任何东西。分支会保留，结果会说明它是否已推送。成员随之退役。"
+    ),
+    input: object({
+      member: string2().min(1).describe(tr("The member to release: its name as the run shows it, its role, its worktree name or its agent id", "要释放的成员：运行中显示的名字、角色、工作树名或 agent id"))
+    }),
+    async execute({ member: wanted }, { agent }) {
+      const ctx = await leadContext(agent);
+      const mine = store.members().filter((entry) => entry.leadTerminalId === agent.id);
+      const matches = mine.filter((entry) => entry.terminalId === wanted.trim() || [entry.title, entry.role, entry.worktree?.name ?? ""].some((name2) => key(name2) === key(wanted)));
+      const present = matches.filter((entry) => entry.worktree && !entry.worktree.removedAt);
+      const found = present.length ? present : matches;
+      if (found.length > 1) return fail(tr(`More than one member matches "${wanted}": ${found.map((entry) => entry.title).join(", ")}. Name one of them.`, `有多个成员匹配「${wanted}」：${found.map((entry) => entry.title).join("、")}。请指明其中一个。`));
+      const member = found[0];
+      if (!member) return fail(tr(`You have no member "${wanted}". Members with a worktree: ${mine.filter((entry) => entry.worktree && !entry.worktree.removedAt).map((entry) => entry.title).join(", ") || "none"}.`, `你没有成员「${wanted}」。有工作树的成员：${mine.filter((entry) => entry.worktree && !entry.worktree.removedAt).map((entry) => entry.title).join("、") || "无"}。`));
+      const worktree = member.worktree;
+      if (!worktree) return fail(tr(`${member.title} has no worktree of its own: it works in your checkout, so there is nothing to release.`, `${member.title} 没有自己的工作树：它在你的检出目录里工作，没有可释放的内容。`));
+      if (worktree.removedAt) return fail(tr(`The worktree ${worktree.name} of ${member.title} was already removed.`, `${member.title} 的工作树 ${worktree.name} 已经删除。`));
+      const runs = store.allRuns().filter((run) => run.leadAgentId === agent.id && memberOf(run, member.terminalId));
+      const tracked = runs.some((run) => workingMembers(run).some((entry) => entry.agentId === member.terminalId));
+      const live = !tracked && await agentAlive(member.terminalId, ctx.lead.workspaceId) && !await isIdleAgent(member.terminalId, ctx.lead.workspaceId);
+      if (tracked || live) return fail(tr(`${member.title} is still working or waiting for input: end your turn and release it once it has reported (the plugin tells you). Nothing was removed.`, `${member.title} 还在工作或在等待输入：先结束你的回合，等它汇报后再释放（插件会通知你）。没有删除任何东西。`));
+      const result = await orca().removeWorktree({ id: worktree.id, path: worktree.path, branch: worktree.branch, repoPath: ctx.lead.path });
+      if (!result.removed) return fail(tr(`Orca did not remove the worktree ${worktree.name} of ${member.title}; nothing changed, and ${member.title} stays. Orca says: ${result.message}`, `Orca 没有删除 ${member.title} 的工作树 ${worktree.name}；没有任何改动，${member.title} 保持原样。Orca 的消息：${result.message}`));
+      await store.patchMember(member.terminalId, { worktree: { ...worktree, removedAt: now() } });
+      for (const run of runs) if (!memberOf(run, member.terminalId)?.retired) await store.mutate(run.id, (current) => retireMember(current, member.terminalId, now()));
+      const pushed = {
+        pushed: tr(`The branch ${worktree.branch} is pushed.`, `分支 ${worktree.branch} 已推送。`),
+        unpushed: tr(`The branch ${worktree.branch} was NOT pushed: its commits live only in the local branch, which is kept. Push it, or open its PR, before anyone deletes it.`, `分支 ${worktree.branch} 没有推送：它的提交只存在于本地分支（已保留）。在有人删除它之前，请先推送或开 PR。`),
+        gone: tr(`The upstream of ${worktree.branch} no longer exists on the remote (deleted after a merge, or removed); the local branch is kept.`, `${worktree.branch} 的上游分支在远程已不存在（合并后删除或被移除）；本地分支已保留。`),
+        unknown: tr(`Could not tell whether ${worktree.branch} was pushed; the local branch is kept.`, `无法判断 ${worktree.branch} 是否已推送；本地分支已保留。`)
+      };
+      const lost = result.branch.kept === false ? tr(` WARNING: this Orca host also deleted the local branch ${worktree.branch}; its last commit was ${result.branch.head ?? "unknown"}${result.push === "pushed" ? "" : ", which was not pushed, so it is no longer on any branch (recover it with git branch <name> <commit> while git still has it)"}.`, ` 警告：这个 Orca 版本还删除了本地分支 ${worktree.branch}；它的最后一个提交是 ${result.branch.head ?? "未知"}${result.push === "pushed" ? "" : "，该提交未推送，现在不在任何分支上（在 git 还保留时可用 git branch <名称> <提交> 找回）"}。`) : "";
+      return leadMail(agent.id, ok(tr(`Removed the worktree ${worktree.name} (${worktree.path}) of ${member.title}, who is retired. ${pushed[result.push]}${lost}`, `已删除 ${member.title} 的工作树 ${worktree.name}（${worktree.path}），该成员已退役。${pushed[result.push]}${lost}`)));
+    }
+  });
   const readTool = defineTool({
     name: MEMBER_TOOLS.read,
     title: tr("Read the team board", "读取团队黑板"),
@@ -10950,7 +11030,7 @@ ${tr("Claimed paths", "已认领的路径")}: ${run.claims.map((claim2) => `${cl
     execute: (input, context) => asActor(actorOf(context.agent.id), () => Promise.resolve(tool.execute(input, context)))
   });
   return {
-    lead: [statusTool, roleTool, delegateTool, briefTool, kickoffTool, tasksTool, broadcastTool, sendTool, waitTool, boardTool, closeTool].map((tool) => as(tool, () => "lead")),
+    lead: [statusTool, roleTool, delegateTool, briefTool, kickoffTool, tasksTool, broadcastTool, sendTool, waitTool, boardTool, closeTool, releaseTool].map((tool) => as(tool, () => "lead")),
     member: [readTool, taskTool, postTool, claimTool, reportTool].map((tool) => as(tool, (agentId) => agentId))
   };
 }
@@ -11491,7 +11571,8 @@ async function leadView(deps, lead) {
     members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown" })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
-    runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length
+    runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,
+    worktrees: deps.store.members().flatMap((member) => member.leadTerminalId === lead.terminalId && member.worktree && !member.worktree.removedAt ? [{ name: member.worktree.name, branch: member.worktree.branch, path: member.worktree.path }] : [])
   };
 }
 function sessionOverview(lead) {

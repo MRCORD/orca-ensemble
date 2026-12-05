@@ -37,6 +37,22 @@ export interface AgentRow {
   sessionId?: string | null;
 }
 
+/** Whether a worktree's branch is on its upstream: no upstream or commits ahead are "unpushed"; a deleted upstream is "gone". */
+export type WorktreePush = "pushed" | "unpushed" | "gone" | "unknown";
+
+/** The state from the first line of `git status -sb`: `## branch...origin/branch [ahead 1]`, `## branch` (no upstream). */
+export function pushStateOf(header: string): WorktreePush {
+  if (!header.startsWith("## ") || /^## (No commits yet|Initial commit|HEAD \(no branch\))/.test(header)) return "unknown";
+  if (!header.includes("...")) return "unpushed";
+  if (/\[[^\]]*\bgone\b/.test(header)) return "gone";
+  return /\[[^\]]*\bahead\b/.test(header) ? "unpushed" : "pushed";
+}
+
+/** The trimmed output of `git -C <dir> <args>`; null when git fails. */
+function gitOut(dir: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => execFile("git", ["-C", dir, ...args], { timeout: 15_000 }, (error, stdout) => resolve(error ? null : String(stdout).trim())));
+}
+
 /** A refused launch, by why: the agent can't be a chat there, or Orca can't give it a model at launch. */
 export class LaunchRefused extends Error {
   constructor(readonly reason: "chat" | "model", message: string) {
@@ -458,6 +474,29 @@ export class OrcaAdapter {
     const made = result?.worktree;
     if (!made?.id || !made.path || !made.branch) throw new Error("Orca did not report the new worktree.");
     return { id: made.id, path: made.path, branch: made.branch.replace(/^refs\/heads\//, "") };
+  }
+
+  /**
+   * Removes a member's worktree the way `git worktree remove` does: without `--force` and without `--delete-branch`, so
+   * Orca (and git) refuse a worktree with uncommitted changes and the local branch, with its commits, stays. Before
+   * removing, reads whether the branch was pushed. When Orca refuses, its message comes back and nothing changed.
+   */
+  async removeWorktree(input: { id: string; path: string; branch: string; repoPath: string }): Promise<{ removed: true; push: WorktreePush; branch: { kept: boolean | null; head: string | null } } | { removed: false; message: string }> {
+    const push = await this.pushState(input.path);
+    const head = await gitOut(input.path, ["rev-parse", "HEAD"]);
+    try {
+      await this.runCli(["worktree", "rm", "--worktree", `id:${input.id}`], 120_000);
+    } catch (error) {
+      return { removed: false, message: error instanceof Error ? error.message : String(error) };
+    }
+    // Older Orca hosts keep their own branch policy and may delete the branch: look, so the lead isn't told work survived.
+    const still = await gitOut(input.repoPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}`]);
+    return { removed: true, push, branch: { kept: still === null ? (await gitOut(input.repoPath, ["rev-parse", "--git-dir"])) === null ? null : false : true, head } };
+  }
+
+  /** Whether the branch checked out in `path` is on its upstream, from `git status -sb`; "unknown" when git can't say. */
+  async pushState(path: string): Promise<WorktreePush> {
+    return pushStateOf(((await gitOut(path, ["status", "-sb"])) ?? "").split("\n")[0] ?? "");
   }
 
   /** Names an agent's tab: a terminal's title, or a chat's name. */

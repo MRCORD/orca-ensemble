@@ -581,6 +581,8 @@ export const STRINGS = {
    "endSession": "End session",
    "endConfirm": "End this session? Its run closes and Ensemble stops coordinating it; the lead and its members stay open in Orca.",
    "endFailed": "Could not end the session: {{error}}",
+   "worktreesLeft": "Worktrees left in place: {{count}}. Ending a session removes nothing; remove one in Orca when its work is merged.",
+   "worktreeItem": "{{name}} · {{branch}}",
    "start": {
     "title": "Start a team session",
     "team": "Team",
@@ -1232,6 +1234,8 @@ export const STRINGS = {
    "endSession": "结束会话",
    "endConfirm": "结束这个会话？它的运行会关闭，Ensemble 不再协调；协调器和成员仍在 Orca 里保持打开。",
    "endFailed": "无法结束会话：{{error}}",
+   "worktreesLeft": "仍保留的工作树：{{count}} 个。结束会话不会删除任何东西；工作合并后，请在 Orca 里删除。",
+   "worktreeItem": "{{name}} · {{branch}}",
    "start": {
     "title": "开始团队会话",
     "team": "团队",
