@@ -10,8 +10,11 @@ import { logEvents, traceRun, type FlowParty, type NewEvent } from "../shared/fl
 import type { CollabMode, PromptLanguage, TeamMode } from "../shared/modes";
 import type { Team } from "../shared/team";
 
-/** Where a session's team comes from: a team file of the project (re-read on every status), a preset, or a copy. */
-export type TeamSource = { kind: "file"; file: string } | { kind: "preset"; presetId: string } | { kind: "inline" };
+/**
+ * Where a session's team comes from: a team file of the project (re-read on every status from `root`, the folder it
+ * was found in at start, else the session's own folder), a preset, or a copy.
+ */
+export type TeamSource = { kind: "file"; file: string; root?: string } | { kind: "preset"; presetId: string } | { kind: "inline" };
 
 /** A role the lead formed from a candidate during its session. */
 export interface SessionRole {

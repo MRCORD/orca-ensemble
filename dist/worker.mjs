@@ -11211,7 +11211,7 @@ function updatePresets(orca2, change) {
 async function teamOfLead(orca2, lead) {
   const source = lead.source;
   if (source.kind === "file") {
-    const parsed = parseTeam(await readFile4(join6(lead.path, source.file), "utf8").catch(() => ""));
+    const parsed = parseTeam(await readFile4(join6(source.root ?? lead.path, source.file), "utf8").catch(() => ""));
     if (parsed.ok) return { team: parsed.team, source: source.file };
     return { team: lead.team, source: `${source.file} (unreadable now; using the copy taken when the session started)` };
   }
@@ -11802,10 +11802,10 @@ ${prompt}` };
   async function resolveTeam(choice, defaultTeam, worktree) {
     if (choice.kind === "file" || choice.kind === "named") {
       const roots = worktree && worktree !== choice.root ? [choice.root, worktree] : [choice.root];
-      const lists = await Promise.all(roots.map((root) => teamFiles(root)));
+      const lists = await Promise.all(roots.map(async (root) => (await teamFiles(root)).map((entry) => ({ ...entry, root }))));
       const fromFile = (entry) => {
         if (!entry.team) throw new Error(`The team file ${entry.file} has problems: ${entry.errors.join("; ")}`);
-        return { team: entry.team, source: { kind: "file", file: entry.file } };
+        return { team: entry.team, source: { kind: "file", file: entry.file, root: entry.root } };
       };
       const named = (name2) => {
         const key2 = name2.toLowerCase();
