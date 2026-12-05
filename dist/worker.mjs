@@ -11578,6 +11578,15 @@ function pendingView(lead) {
   };
 }
 var sourceText = (lead) => lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline";
+function issueView(issue2) {
+  const text2 = String(issue2);
+  if (/^\d+$/.test(text2)) return { number: Number(text2), url: null };
+  const trailing = /(\d+)\/?$/.exec(text2);
+  return { number: trailing ? Number(trailing[1]) : null, url: text2 };
+}
+function memberWorktreeView(worktree) {
+  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: worktree.removedAt !== void 0, issue: worktree.issue === void 0 ? null : issueView(worktree.issue) };
+}
 async function leadView(deps, lead) {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
   const run = deps.store.leadRun(lead.terminalId, false);
@@ -11600,7 +11609,7 @@ async function leadView(deps, lead) {
     createdAt: lead.createdAt,
     ended: lead.endedAt !== null,
     roles: lead.roles.map((role) => ({ name: role.name, candidate: role.candidate, agent: role.agent, model: role.model })),
-    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown" })),
+    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown", worktree: member.worktree ? memberWorktreeView(member.worktree) : null })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,

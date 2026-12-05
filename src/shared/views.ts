@@ -58,6 +58,17 @@ export interface PendingBriefView {
   confirmed: boolean;
 }
 
+/** The child worktree a member was started in, as the panel shows it. */
+export interface MemberWorktreeView {
+  name: string;
+  branch: string;
+  path: string;
+  /** The lead released the worktree after its work was merged; the folder may still be on disk. */
+  removed: boolean;
+  /** The task's issue: its number, and the link when the task gave a URL. */
+  issue: { number: number | null; url: string | null } | null;
+}
+
 /** A lead session as the panel lists it. */
 export interface LeadView {
   terminalId: string;
@@ -76,7 +87,7 @@ export interface LeadView {
   createdAt: string;
   ended: boolean;
   roles: { name: string; candidate: string; agent: string; model?: string }[];
-  members: { terminalId: string; role: string; title: string; agent: string; model?: string; state: string }[];
+  members: { terminalId: string; role: string; title: string; agent: string; model?: string; state: string; worktree: MemberWorktreeView | null }[];
   pendingBrief: PendingBriefView | null;
   run: RunView | null;
   runCount: number;

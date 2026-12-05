@@ -93,7 +93,7 @@ describe("the browser report server", () => {
     const lead = {
       terminalId: "t1", teamTitle: "web", workspaceName: "app", path: "/Users/someone/app", workspaceId: "p1::/Users/someone/app", state: "working", effective: "team", createdAt: "2026-12-04T14:00:00.000Z", runCount: 2,
       team: { goal: "SECRET team goal" },
-      members: [{ terminalId: "m1", role: "api", title: "api#1", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working" }],
+      members: [{ terminalId: "m1", role: "api", title: "api#1", agent: "omp", model: "anthropic/claude-sonnet-5-5", state: "working", worktree: { name: "SECRET-wt", branch: "SECRET-branch", path: "/Users/someone/SECRET-wt", removed: false, issue: { number: 1, url: "https://github.com/x/y/issues/1" } } }],
       pendingBrief: { brief: { title: "Dark mode", goal: "SECRET brief goal" }, confirmed: false },
       run: { id: "R1", title: "Dark mode", status: "active", round: 1, rounds: 2, updatedAt: "2026-12-04T14:05:00.000Z", posts: [{ text: "SECRET post" }], tasks: [task("done"), task("done"), task("doing"), task("todo"), task("dropped")] },
     } as unknown as LeadView;

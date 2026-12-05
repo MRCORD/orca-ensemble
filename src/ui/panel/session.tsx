@@ -3,10 +3,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { TEAM_MODES, type TeamMode } from "../../shared/modes";
 import { runtimeLabel } from "../../shared/team";
-import type { AppState, LeadView } from "../../shared/views";
+import type { AppState, LeadView, MemberWorktreeView } from "../../shared/views";
 import { t } from "../i18n";
 import { AgentAvatar, Badge, Button, Dot, Empty, Icon, Segmented, stateTone, useNow } from "../kit";
-import { call } from "../orca";
+import { call, orca } from "../orca";
 import { ComponentDetail, RunOverview, type ComponentPage } from "../run";
 
 const tone = (value: string) => ({ "--tone": value }) as CSSProperties;
@@ -158,6 +158,21 @@ function BriefCallout({ lead, refresh }: { lead: LeadView; refresh(): void }) {
   );
 }
 
+/** The task's issue as a link when the task gave a URL, else as plain `#number`. */
+function IssueLink({ issue }: { issue: NonNullable<MemberWorktreeView["issue"]> }) {
+  const url = issue.url;
+  const label = issue.number !== null ? `#${issue.number}` : url;
+  if (!url) return <span className="tiny muted">{label}</span>;
+  return (
+    <a className="tiny ellipsis" href={url} target="_blank" rel="noreferrer" title={url} onClick={(event) => {
+      const shell = orca().shell;
+      if (!shell) return;
+      event.preventDefault();
+      void shell.openExternal(url);
+    }}>{label}</a>
+  );
+}
+
 function Members({ lead }: { lead: LeadView }) {
   const runMembers = lead.run?.members ?? [];
   const rows = lead.members.map((member) => {
@@ -172,18 +187,27 @@ function Members({ lead }: { lead: LeadView }) {
           {rows.map((member) => {
             const state = member.runState === "attention" ? "blocked" : member.state;
             return (
-              <button key={member.terminalId} type="button" className="card click row" style={{ padding: "6px 8px", textAlign: "left", opacity: member.retired ? 0.55 : 1 } as CSSProperties} onClick={() => void call("focus", { terminalId: member.terminalId })} title={t("app.focus")}>
-                <span className="member-avatar" style={{ "--tone": stateTone(state) } as CSSProperties}>
-                  <AgentAvatar agent={member.agent} model={member.model} size={22} title={`${member.agent}${member.model ? ` · ${member.model}` : ""}`} />
-                  <span className={`member-state${state === "working" ? " live" : ""}`} />
-                </span>
-                <span className="grow stack" style={{ "--gap": "0px" } as CSSProperties}>
-                  <span className="small strong ellipsis">{member.title}</span>
-                  <span className="tiny muted ellipsis">{member.agent}{member.model ? `/${member.model}` : ""}</span>
-                </span>
-                <span className="tiny muted">{member.retired ? t("session.retired") : t(`app.state.${state === "blocked" ? "blocked" : state === "working" ? "working" : state === "unknown" ? "unknown" : "done"}`)}</span>
-                <Icon name="terminal" size={12} style={{ color: "var(--muted-fg)" }} />
-              </button>
+              <div key={member.terminalId} className="card stack" style={{ "--gap": "4px", padding: "6px 8px", opacity: member.retired ? 0.55 : 1 } as CSSProperties}>
+                <button type="button" className="click row" style={{ textAlign: "left", background: "none", border: "none", padding: 0, color: "inherit", font: "inherit", width: "100%" } as CSSProperties} onClick={() => void call("focus", { terminalId: member.terminalId })} title={t("app.focus")}>
+                  <span className="member-avatar" style={{ "--tone": stateTone(state) } as CSSProperties}>
+                    <AgentAvatar agent={member.agent} model={member.model} size={22} title={`${member.agent}${member.model ? ` · ${member.model}` : ""}`} />
+                    <span className={`member-state${state === "working" ? " live" : ""}`} />
+                  </span>
+                  <span className="grow stack" style={{ "--gap": "0px" } as CSSProperties}>
+                    <span className="small strong ellipsis">{member.title}</span>
+                    <span className="tiny muted ellipsis">{member.agent}{member.model ? `/${member.model}` : ""}</span>
+                  </span>
+                  <span className="tiny muted">{member.retired ? t("session.retired") : t(`app.state.${state === "blocked" ? "blocked" : state === "working" ? "working" : state === "unknown" ? "unknown" : "done"}`)}</span>
+                  <Icon name="terminal" size={12} style={{ color: "var(--muted-fg)" }} />
+                </button>
+                {member.worktree && (
+                  <span className="row" style={{ "--gap": "6px", paddingLeft: 30 } as CSSProperties}>
+                    <span className="tiny muted ellipsis grow" title={member.worktree.path}>{member.worktree.name} · {member.worktree.branch}</span>
+                    {member.worktree.issue && <IssueLink issue={member.worktree.issue} />}
+                    {member.worktree.removed ? <span className="tiny muted">{t("app.worktreeRemoved")}</span> : <Button size="sm" onClick={() => void call("focus", { terminalId: member.terminalId })}>{t("app.goThere")}</Button>}
+                  </span>
+                )}
+              </div>
             );
           })}
         </div>
