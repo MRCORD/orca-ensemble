@@ -92,6 +92,7 @@ function epicFlowRules(): string[] {
     `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
     "4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo's required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is \"Validate & Test\"), and merge.",
     `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`,
+    `6. When the last wave is merged and its worktrees released: close the epic (no PR names it, so GitHub won't), tell the user what each step did, and close the run with \`${T.close}\`.`,
   ];
 }
 
