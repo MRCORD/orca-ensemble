@@ -121,6 +121,16 @@ describe("starting a team in a new worktree", () => {
     expect(calls).toEqual(["create story-lint", "discard wt-1"]);
   });
 
+  it("leaves the worktree to a lead that already runs in it when a later step fails", async () => {
+    teamFile(worktree, "console");
+    const { api: started, store } = api();
+    const write = store.updateIndex.bind(store);
+    store.updateIndex = (async (change: Parameters<typeof write>[0]) => (launches.length ? Promise.reject(new Error("disk full")) : write(change))) as typeof store.updateIndex;
+    await expect(started.start(named("console"))).rejects.toThrow("disk full");
+    expect(launches.map((entry) => entry.path)).toEqual([worktree]);
+    expect(calls).toEqual(["create story-lint"]);
+  });
+
   it("names the worktree it made when removing it fails too", async () => {
     const { api: started } = api({ discard: async () => Promise.reject(new Error("terminals still open")) });
     await expect(started.start(named("ghost"))).rejects.toThrow(`No team or preset "ghost" for app. Teams: none; presets: none. The new worktree at ${worktree} could not be removed: terminals still open`);

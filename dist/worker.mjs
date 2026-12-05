@@ -11744,10 +11744,12 @@ function createApi(deps) {
     const settings = await deps.settings();
     if (input.newWorkspace && input.projectPath) {
       const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch });
+      let leadRuns = false;
       try {
         const picked2 = await resolveTeam(input.team, settings.defaultTeam, made.path);
-        return await launchLead(input, settings, picked2, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath) });
+        return await launchLead(input, settings, picked2, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath), onStarted: () => leadRuns = true });
       } catch (error2) {
+        if (leadRuns) throw error2;
         const left = await adapter.discardWorkspace(made.workspaceId).then(() => null, (failure2) => failure2);
         if (!left) throw error2;
         throw new Error(`${error2 instanceof Error ? error2.message : String(error2)} The new worktree at ${made.path} could not be removed: ${left instanceof Error ? left.message : String(left)}`);
@@ -11776,6 +11778,7 @@ ${prompt}` };
     const base = { projectId: null, projectName: "", source, team, language, mode: override, locked: null, roles: [], brief: null };
     await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: where.path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
     const { terminalId } = await startLead({ path: where.path, team, prompts });
+    where.onStarted?.();
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? where.workspaceId, path: where.path, projectName: where.projectName };

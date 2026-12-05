@@ -302,12 +302,14 @@ export function createApi(deps: ApiDeps) {
     if (input.newWorkspace && input.projectPath) {
       // A team file the project's checkout has wins, as the panel shows and edits it; one only the new worktree has
       // (merged on the remote, not pulled yet) is found there. A team found nowhere, or a lead that fails to start,
-      // removes the worktree again.
+      // removes the worktree again; once the lead runs in it, an error leaves the worktree to the lead.
       const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch });
+      let leadRuns = false;
       try {
         const picked = await resolveTeam(input.team, settings.defaultTeam, made.path);
-        return await launchLead(input, settings, picked, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath) });
+        return await launchLead(input, settings, picked, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath), onStarted: () => (leadRuns = true) });
       } catch (error) {
+        if (leadRuns) throw error;
         const left = await adapter.discardWorkspace(made.workspaceId).then(() => null, (failure: unknown) => failure);
         if (!left) throw error;
         throw new Error(`${error instanceof Error ? error.message : String(error)} The new worktree at ${made.path} could not be removed: ${left instanceof Error ? left.message : String(left)}`);
@@ -319,7 +321,7 @@ export function createApi(deps: ApiDeps) {
     return launchLead(input, settings, picked, { path, workspaceId: null, projectName: baseName(path) });
   }
 
-  async function launchLead(input: StartInput, settings: Awaited<ReturnType<ApiDeps["settings"]>>, picked: { team: Team; source: TeamSource }, where: { path: string; workspaceId: string | null; projectName: string }): Promise<{ terminalId: string; workspaceId: string | null; path: string; team: string }> {
+  async function launchLead(input: StartInput, settings: Awaited<ReturnType<ApiDeps["settings"]>>, picked: { team: Team; source: TeamSource }, where: { path: string; workspaceId: string | null; projectName: string; onStarted?: () => void }): Promise<{ terminalId: string; workspaceId: string | null; path: string; team: string }> {
     const source = picked.source;
     let team = picked.team;
     const override = input.mode && isTeamMode(input.mode) && input.mode !== team.mode ? input.mode : null;
@@ -334,6 +336,7 @@ export function createApi(deps: ApiDeps) {
     const base = { projectId: null, projectName: "", source, team, language, mode: override, locked: null, roles: [], brief: null };
     await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: where.path }, createdAt: new Date().toISOString() });
     const { terminalId } = await startLead({ path: where.path, team, prompts });
+    where.onStarted?.();
     await store.updateIndex((index) => {
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? where.workspaceId, path: where.path, projectName: where.projectName } as LeadSession;
