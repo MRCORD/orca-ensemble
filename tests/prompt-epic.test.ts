@@ -15,14 +15,14 @@ const FLOW = { en: "## Several deliverables: epic flow", zh: "## 多个交付物
 const WORKTREE = { path: "/work/auth-token", branch: "member/auth-token", issue: "https://github.com/MRCORD/orca-ensemble/issues/12" };
 
 describe("the lead's epic flow", () => {
-  it.each(["delegation", "auto"] as const)("is in the %s mode instructions, with its five steps and the fields they name", (mode) => {
+  it.each(["delegation", "auto"] as const)("is in the %s mode instructions, with its six steps and the fields they name", (mode) => {
     const text = en.orchestratorPrompt(teamIn(mode), "web");
     const flow = text.slice(text.indexOf(FLOW.en), text.indexOf("## Team mode"));
-    expect(flow).toMatch(/\n1\. .*`gh`[\s\S]*\n2\. [\s\S]*at most 4[\s\S]*\n3\. [\s\S]*\n4\. [\s\S]*\n5\. /);
+    expect(flow).toMatch(/\n1\. .*`gh`[\s\S]*\n2\. [\s\S]*at most 4[\s\S]*\n3\. [\s\S]*\n4\. [\s\S]*\n5\. [\s\S]*\n6\. /);
     for (const needle of ["`worktree`", "`base`", "`origin/main`", "`issue`", "**URL**", "`paths`", "gh pr checks <pr> --watch", "Validate & Test", "Closes #<issue>", "code-reviewer", "silent-failure-hunter", "agent-team release"]) expect(flow, needle).toContain(needle);
     const chinese = zh.orchestratorPrompt(teamIn(mode), "web");
     const zhFlow = chinese.slice(chinese.indexOf(FLOW.zh), chinese.indexOf("## 团队模式"));
-    expect(zhFlow).toMatch(/\n1\. [\s\S]*\n2\. [\s\S]*\n3\. [\s\S]*\n4\. [\s\S]*\n5\. /);
+    expect(zhFlow).toMatch(/\n1\. [\s\S]*\n2\. [\s\S]*\n3\. [\s\S]*\n4\. [\s\S]*\n5\. [\s\S]*\n6\. /);
     for (const needle of ["`worktree`", "`base`", "`origin/main`", "`issue`", "**URL**", "`paths`", "gh pr checks <pr> --watch", "Validate & Test", "Closes #<issue>", "code-reviewer", "silent-failure-hunter", "agent-team release"]) expect(zhFlow, needle).toContain(needle);
   });
 
@@ -34,6 +34,9 @@ describe("the lead's epic flow", () => {
     for (const commands of [named(english, FLOW.en, "## Team mode"), named(chinese, FLOW.zh, "## 团队模式")]) {
       expect(commands).toContain(LEAD_TOOLS.delegate);
       expect(commands).toContain(LEAD_TOOLS.release);
+      // The run is closed last, after the final release, so it doesn't stay active once the epic is done.
+      expect(commands.at(-1)).toBe(LEAD_TOOLS.close);
+      expect(commands.indexOf(LEAD_TOOLS.release)).toBeLessThan(commands.lastIndexOf(LEAD_TOOLS.close));
       for (const command of commands) expect(Object.values<string>(LEAD_TOOLS), command).toContain(command);
     }
   });

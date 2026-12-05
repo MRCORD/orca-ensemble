@@ -7932,7 +7932,8 @@ function epicFlowRules() {
     "2. Plan waves: a wave is the sub-issues whose dependencies are merged and whose paths don't overlap, at most 4 sub-issues per wave.",
     `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
     '4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo\'s required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is "Validate & Test"), and merge.',
-    `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`
+    `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`,
+    `6. When the last wave is merged and its worktrees released: close the epic (no PR names it, so GitHub won't), tell the user what each step did, and close the run with \`${T.close}\`.`
   ];
 }
 function teamRules() {
@@ -8275,7 +8276,8 @@ function epicFlowRules2() {
     "2. 规划批次：一批是依赖已经合并、且路径互不重叠的子 issue，每批最多 4 个子 issue。",
     `3. 为每个子 issue 用 \`${T2.delegate}\` 委派一个任务，每个任务都带 \`worktree\`、\`base\`（PR 要合并进的远程分支：\`origin/main\`；在 fork 中是 fork 的远程分支）、\`issue\`（子 issue 的 **URL**）和 \`paths\`（任务要改动的路径）。按候选成员的说明，根据子 issue 的难度挑选候选成员。`,
     "4. 成员汇报后：用 code-reviewer 和 silent-failure-hunter 智能体审查它的分支，并让成员修复发现的问题。然后推送分支，用 `Closes #<issue>` 创建 PR，等到仓库要求的检查在最新提交上全部通过（用 `gh pr checks <pr> --watch` 查看；在与 fudis 类似的仓库里，关口是“Validate & Test”），再合并。",
-    `5. 合并之后，释放该成员的工作树（\`${T2.release}\`），然后开始下一波。`
+    `5. 合并之后，释放该成员的工作树（\`${T2.release}\`），然后开始下一波。`,
+    `6. 最后一波合并、工作树都释放之后：关闭 epic（没有 PR 引用它，GitHub 不会自动关闭），告诉用户每一步做了什么，然后用 \`${T2.close}\` 结束运行。`
   ];
 }
 function teamRules2() {
