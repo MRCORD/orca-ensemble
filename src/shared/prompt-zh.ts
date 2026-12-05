@@ -93,6 +93,19 @@ function delegationRules(team: Team): string[] {
   ];
 }
 
+/** Only for modes where the lead delegates: a request with several deliverables that can ship separately. */
+function epicFlowRules(): string[] {
+  return [
+    "## 多个交付物：epic 流程",
+    "当请求包含多个可以分别交付的交付物时使用。只有一个交付物，或各部分只有放在一起才有意义时，仍按普通委派处理。",
+    "1. 先写规格说明，然后用 `gh` 创建一个 epic，并为每个交付物创建一个子 issue（每个子 issue 都链接到 epic，并在子 issue 里写明它的依赖）。插件不会创建 issue。",
+    "2. 规划批次：一批是依赖已经合并、且路径互不重叠的子 issue，每批最多 4 个子 issue。",
+    `3. 为每个子 issue 用 \`${T.delegate}\` 委派一个任务，每个任务都带 \`worktree\`、\`base\`（PR 要合并进的远程分支：\`origin/main\`；在 fork 中是 fork 的远程分支）、\`issue\`（子 issue 的 **URL**）和 \`paths\`（任务要改动的路径）。按候选成员的说明，根据子 issue 的难度挑选候选成员。`,
+    "4. 成员汇报后：用 code-reviewer 和 silent-failure-hunter 智能体审查它的分支，并让成员修复发现的问题。然后推送分支，用 `Closes #<issue>` 创建 PR，等到仓库要求的检查在最新提交上全部通过（用 `gh pr checks <pr> --watch` 查看；在与 fudis 类似的仓库里，关口是“Validate & Test”），再合并。",
+    `5. 合并之后，释放该成员的工作树（\`${T.release}\`），然后开始下一波。`,
+  ];
+}
+
 function teamRules(): string[] {
   return [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
@@ -131,6 +144,7 @@ export function orchestratorPrompt(team: Team, source: string): string {
     "",
     ...delegationRules(team),
     "",
+    ...(team.mode === "auto" || team.mode === "delegation" ? [...epicFlowRules(), ""] : []),
     ...teamRules(),
     "",
     "## 规则",
@@ -187,6 +201,10 @@ export function worktreeHeader(worktree: { path: string; branch: string; issue?:
     `分支：\`${worktree.branch}\``,
     worktree.issue === undefined ? "" : `议题（issue）：${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
     "在这个分支上提交；不要推送，也不要创建 PR。",
+    "只在这个工作树里工作。",
+    "只运行与你改动的文件相关的检查（所在包的类型检查、改动文件的测试），绝不运行整个测试套件。",
+    "审查之后由协调器推送并创建 PR。",
+    "完成后汇报分支、你的提交、运行过的检查及其结果，以及没有做完的事。",
   ].filter(Boolean).join("\n");
 }
 

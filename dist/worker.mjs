@@ -7924,6 +7924,17 @@ function delegationRules(team) {
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
+function epicFlowRules() {
+  return [
+    "## Several deliverables: epic flow",
+    "Use this when the request has more than one deliverable that can ship separately. One deliverable, or parts that only make sense together, stay an ordinary delegation.",
+    "1. Write the spec, then open an epic and one sub-issue per deliverable with `gh` (link each sub-issue to the epic, and write its dependencies in the sub-issue). The plugin does not open issues.",
+    "2. Plan waves: a wave is the sub-issues whose dependencies are merged and whose paths don't overlap, at most 4 sub-issues per wave.",
+    `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
+    '4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo\'s required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is "Validate & Test"), and merge.',
+    `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`
+  ];
+}
 function teamRules() {
   return [
     `## Team mode (${MODE_SPECS.team.pattern})`,
@@ -7959,6 +7970,7 @@ function orchestratorPrompt(team, source) {
     "",
     ...delegationRules(team),
     "",
+    ...team.mode === "auto" || team.mode === "delegation" ? [...epicFlowRules(), ""] : [],
     ...teamRules(),
     "",
     "## Rules",
@@ -8004,7 +8016,11 @@ function worktreeHeader(worktree) {
     `Your worktree: \`${worktree.path}\``,
     `Branch: \`${worktree.branch}\``,
     worktree.issue === void 0 ? "" : `Issue: ${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
-    "Commit on this branch; don't push and don't open a PR."
+    "Commit on this branch; don't push and don't open a PR.",
+    "Work only in this worktree.",
+    "Run only the checks for the files you changed (the typecheck of the package, the tests of the changed files); never the whole suite.",
+    "The lead pushes and opens the PR after review.",
+    "When you finish, report the branch, your commits, the checks you ran and their results, and anything you did not do."
   ].filter(Boolean).join("\n");
 }
 function delegationTaskPrompt(run, task) {
@@ -8251,6 +8267,17 @@ function delegationRules2(team) {
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
+function epicFlowRules2() {
+  return [
+    "## 多个交付物：epic 流程",
+    "当请求包含多个可以分别交付的交付物时使用。只有一个交付物，或各部分只有放在一起才有意义时，仍按普通委派处理。",
+    "1. 先写规格说明，然后用 `gh` 创建一个 epic，并为每个交付物创建一个子 issue（每个子 issue 都链接到 epic，并在子 issue 里写明它的依赖）。插件不会创建 issue。",
+    "2. 规划批次：一批是依赖已经合并、且路径互不重叠的子 issue，每批最多 4 个子 issue。",
+    `3. 为每个子 issue 用 \`${T2.delegate}\` 委派一个任务，每个任务都带 \`worktree\`、\`base\`（PR 要合并进的远程分支：\`origin/main\`；在 fork 中是 fork 的远程分支）、\`issue\`（子 issue 的 **URL**）和 \`paths\`（任务要改动的路径）。按候选成员的说明，根据子 issue 的难度挑选候选成员。`,
+    "4. 成员汇报后：用 code-reviewer 和 silent-failure-hunter 智能体审查它的分支，并让成员修复发现的问题。然后推送分支，用 `Closes #<issue>` 创建 PR，等到仓库要求的检查在最新提交上全部通过（用 `gh pr checks <pr> --watch` 查看；在与 fudis 类似的仓库里，关口是“Validate & Test”），再合并。",
+    `5. 合并之后，释放该成员的工作树（\`${T2.release}\`），然后开始下一波。`
+  ];
+}
 function teamRules2() {
   return [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
@@ -8287,6 +8314,7 @@ function orchestratorPrompt2(team, source) {
     "",
     ...delegationRules2(team),
     "",
+    ...team.mode === "auto" || team.mode === "delegation" ? [...epicFlowRules2(), ""] : [],
     ...teamRules2(),
     "",
     "## 规则",
@@ -8333,7 +8361,11 @@ function worktreeHeader2(worktree) {
     `你的工作树：\`${worktree.path}\``,
     `分支：\`${worktree.branch}\``,
     worktree.issue === void 0 ? "" : `议题（issue）：${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
-    "在这个分支上提交；不要推送，也不要创建 PR。"
+    "在这个分支上提交；不要推送，也不要创建 PR。",
+    "只在这个工作树里工作。",
+    "只运行与你改动的文件相关的检查（所在包的类型检查、改动文件的测试），绝不运行整个测试套件。",
+    "审查之后由协调器推送并创建 PR。",
+    "完成后汇报分支、你的提交、运行过的检查及其结果，以及没有做完的事。"
   ].filter(Boolean).join("\n");
 }
 function delegationTaskPrompt2(run, task) {
