@@ -1,10 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration } from "../src/worker/collab";
-import { Store, type LeadSession } from "../src/worker/store";
+import { createApi } from "../src/worker/api";
+import { Store, type LeadSession, type MemberSession } from "../src/worker/store";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -451,5 +452,36 @@ describe("path claims on worktree tasks", () => {
       { role: "docs", worktree: "guide", base: "fork/main", task: "Two" },
     ]);
     expect(reply.text).toContain("未声明路径：无法检查重叠");
+  });
+});
+
+describe("the lead view's members show their worktree", () => {
+  const api = () => createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+  const member = (terminalId: string, worktree?: MemberSession["worktree"]) =>
+    store.setMember({ terminalId, leadTerminalId: "lead1", role: "api", agent: "claude", surface: "terminal", title: `api ${terminalId}`, createdAt: new Date().toISOString(), ...(worktree ? { worktree } : {}) });
+  const viewOf = async (terminalId: string) => (await api().session({ terminalId: "lead1" }))!.members.find((entry) => entry.terminalId === terminalId)!;
+
+  it("shows name, branch and the linked issue number of a member's worktree", async () => {
+    await member("m1", { id: "wt1", path: tmpdir(), name: "api-1", branch: "feat/api", base: "main", issue: ISSUE_URL });
+    expect((await viewOf("m1")).worktree).toEqual({ name: "api-1", branch: "feat/api", path: tmpdir(), removed: false, issue: { number: 12, url: ISSUE_URL } });
+  });
+
+  it("gives a bare issue number without a link, and no number to a URL that ends without one", async () => {
+    await member("bare", { id: "wt2", path: tmpdir(), name: "api-2", branch: "b2", base: "main", issue: 7 });
+    await member("tracker", { id: "wt3", path: tmpdir(), name: "api-3", branch: "b3", base: "main", issue: "https://example.com/tasks/abc" });
+    expect((await viewOf("bare")).worktree!.issue).toEqual({ number: 7, url: null });
+    expect((await viewOf("tracker")).worktree!.issue).toEqual({ number: null, url: "https://example.com/tasks/abc" });
+  });
+
+  it("has no worktree line for a member started without a worktree", async () => {
+    await member("plain");
+    expect((await viewOf("plain")).worktree).toBeNull();
+  });
+
+  it("marks a worktree whose folder Orca removed as removed", async () => {
+    const gone = mkdtempSync(join(tmpdir(), "omw-gone-"));
+    rmSync(gone, { recursive: true });
+    await member("m4", { id: "wt4", path: gone, name: "api-4", branch: "b4", base: "main" });
+    expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: gone, removed: true, issue: null });
   });
 });

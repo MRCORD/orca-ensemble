@@ -8,12 +8,12 @@ import { promptsFor } from "../shared/prompts";
 import { plannerPrompt } from "../shared/planner";
 import { teamFileName, TEAMS_DIR } from "../shared/team";
 import { blankTeam, checkTeam, newPresetId, teamTitle, type Preset, type Team } from "../shared/team";
-import type { AppState, LeadView, OverviewView, PendingBriefView, ProjectView, RunDetail, RunView, SessionOverview, StartInput } from "../shared/views";
+import type { AppState, LeadView, MemberWorktreeView, OverviewView, PendingBriefView, ProjectView, RunDetail, RunView, SessionOverview, StartInput } from "../shared/views";
 import type { OrcaAdapter } from "./adapter";
 import { surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused } from "./adapter";
 import { advance, endLeadSession, resolveModel } from "./collab";
-import { newLaunchId, type LeadSession, type Store, type TeamSource } from "./store";
+import { newLaunchId, type LeadSession, type MemberSession, type Store, type TeamSource } from "./store";
 import { ensureIgnored, readPresets, saveTeamFile, teamFiles, teamOfLead, updatePresets } from "./teams";
 import { modelChoices } from "./model-choices";
 import { baseName, isWslPath } from "../shared/paths";
@@ -109,6 +109,19 @@ function pendingView(lead: LeadSession): PendingBriefView | null {
 
 const sourceText = (lead: LeadSession) => (lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline");
 
+/** A task's issue: a URL names it and its trailing number; a bare number has no link. */
+function issueView(issue: string | number): { number: number | null; url: string | null } {
+  const text = String(issue);
+  if (/^\d+$/.test(text)) return { number: Number(text), url: null };
+  const trailing = /(\d+)\/?$/.exec(text);
+  return { number: trailing ? Number(trailing[1]) : null, url: text };
+}
+
+/** A member's worktree for the panel: `removed` once its folder is gone. */
+function memberWorktreeView(worktree: NonNullable<MemberSession["worktree"]>): MemberWorktreeView {
+  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: !existsSync(worktree.path), issue: worktree.issue === undefined ? null : issueView(worktree.issue) };
+}
+
 async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession): Promise<LeadView> {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
   const run = deps.store.leadRun(lead.terminalId, false);
@@ -131,7 +144,7 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
     createdAt: lead.createdAt,
     ended: lead.endedAt !== null,
     roles: lead.roles.map((role) => ({ name: role.name, candidate: role.candidate, agent: role.agent, model: role.model })),
-    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown" })),
+    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown", worktree: member.worktree ? memberWorktreeView(member.worktree) : null })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,
