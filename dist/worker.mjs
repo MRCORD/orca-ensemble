@@ -9911,6 +9911,26 @@ function overlappingRoles(specs) {
   }
   return pairs;
 }
+var claimLabel = (role, worktree) => `${role} (${worktree})`;
+function overlappingClaims(fresh, live) {
+  const pairs = [];
+  const compare = (a, b) => {
+    const paths = /* @__PURE__ */ new Set();
+    for (const x of a.paths) {
+      for (const y of b.paths) {
+        if (!pathsOverlap(x, y)) continue;
+        const [left, right] = [normalizePath(x), normalizePath(y)];
+        paths.add((left.length >= right.length ? left : right) || ".");
+      }
+    }
+    if (paths.size) pairs.push({ a: a.label, b: b.label, paths: [...paths] });
+  };
+  for (let i = 0; i < fresh.length; i += 1) {
+    for (let j = i + 1; j < fresh.length; j += 1) compare(fresh[i], fresh[j]);
+    for (const other of live) compare(other, fresh[i]);
+  }
+  return pairs;
+}
 function buildTools(lang) {
   const zh = lang === "zh";
   const tr = (en, cn) => zh ? cn : en;
@@ -10142,6 +10162,7 @@ function buildTools(lang) {
         task: string2().min(1).describe(tr("A self-contained task: context, files, acceptance criteria and what to report back", "独立完整的任务：背景、文件、验收标准，以及要汇报什么")),
         worktree: string2().regex(/^[a-z0-9][a-z0-9-]{0,47}$/).optional().describe(tr("Name of a new child worktree for this task (lowercase letters, digits and hyphens): its member works there on its own branch, commits on it, and does not push. The task always gets a new member, never one the role already has. Requires base.", "为这个任务新建的子工作树的名字（小写字母、数字和连字符）：它的成员在自己的分支上工作并提交，不推送。这个任务总是由新成员完成，不会沿用角色已有的成员。需要同时填 base。")),
         base: string2().min(1).optional().describe(tr("With worktree (required): the remote branch the PR will merge into, such as origin/main, or fork/main in a fork. There is no default: Orca's own default can be another repository's branch.", "与 worktree 一起使用（必填）：PR 要合并进的远程分支，例如 origin/main；在 fork 中是 fork/main。没有默认值：Orca 自己的默认值可能是另一个仓库的分支。")),
+        paths: array(string2().trim().min(1)).max(32).optional().describe(tr("With worktree: the files or folders this task expects to change, relative to the repo root. The plugin warns you when they overlap another worktree task of this call or a member still working, so merge conflicts show up before the work starts. Without it the role's folders are used.", "与 worktree 一起使用：这个任务预计会改动的文件或文件夹，相对于仓库根目录。如果它们与本次调用中的其他工作树任务、或仍在工作的成员重叠，插件会提醒你，让合并冲突在开工前就能看到。不填则使用角色的文件夹。")),
         issue: union([string2().url(), number2().int().positive()]).optional().describe(tr("With worktree: the GitHub issue this task delivers, as its URL (preferred: it names its repository) or its number (Orca resolves it against the project's origin).", "与 worktree 一起使用：这个任务要完成的 GitHub issue，填它的 URL（推荐：URL 会指明所属仓库）或编号（Orca 会按项目的 origin 解析）。"))
       })).min(1).max(8),
       title: string2().optional().describe(tr("A short title for the user's request", "用户需求的简短标题")),
@@ -10155,6 +10176,7 @@ function buildTools(lang) {
       const misplaced = tasks.flatMap((entry, index) => {
         const at = `${tr("Task", "任务")} ${index + 1} (${entry.role})`;
         if (!entry.worktree && (entry.base !== void 0 || entry.issue !== void 0)) return [tr(`${at}: base and issue go with a worktree; give it a worktree name, or drop them.`, `${at}：base 和 issue 要和 worktree 一起使用；请填 worktree 名，或去掉它们。`)];
+        if (!entry.worktree && entry.paths !== void 0) return [tr(`${at}: paths go with a worktree; give it a worktree name, or drop them.`, `${at}：paths 要和 worktree 一起使用；请填 worktree 名，或去掉它。`)];
         if (entry.worktree && entry.base === void 0) return [tr(`${at}: a worktree needs base, the branch its PR merges into (such as origin/main, or fork/main in a fork). Ask the user if you don't know it.`, `${at}：worktree 需要 base，即它的 PR 要合并进的分支（例如 origin/main；在 fork 中是 fork/main）。不确定就问用户。`)];
         return [];
       });
@@ -10178,7 +10200,8 @@ function buildTools(lang) {
             continue;
           }
           names.add(name2);
-          units.push({ spec, tasks: [entry.task.trim()], worktree: { name: name2, base: entry.base, ...entry.issue !== void 0 ? { issue: entry.issue } : {} } });
+          const claimed = [...new Set(entry.paths?.length ? entry.paths : spec.folders)];
+          units.push({ spec, tasks: [entry.task.trim()], worktree: { name: name2, base: entry.base, ...entry.issue !== void 0 ? { issue: entry.issue } : {}, ...claimed.length ? { paths: claimed } : {} } });
           continue;
         }
         const group = byRole.get(key(spec.name));
@@ -10200,6 +10223,10 @@ function buildTools(lang) {
         const busy2 = [...byRole.values()].filter((group) => run.members.some((member) => key(member.role) === key(group.spec.name) && !store.member(member.agentId)?.worktree && (member.state === "working" || member.state === "attention")));
         if (busy2.length) return fail(tr(`${busy2.map((group) => group.spec.name).join(", ")} still work on run ${run.id}: end your turn until they report (the plugin tells you), or use ${L.send} to change their task.`, `${busy2.map((group) => group.spec.name).join(", ")} 还在运行 ${run.id} 中工作：先结束你的回合等它们汇报（插件会通知你），或用 ${L.send} 修改它们的任务。`));
       }
+      const liveClaims = (run?.members ?? []).flatMap((member) => {
+        const tree = member.state === "working" || member.state === "attention" ? store.member(member.agentId)?.worktree : void 0;
+        return tree?.paths?.length ? [{ label: claimLabel(member.role, tree.name), paths: tree.paths }] : [];
+      });
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await lockIfAuto(ctx, agent.id, "delegation");
       if (run) {
@@ -10210,7 +10237,15 @@ function buildTools(lang) {
       }
       const overlaps = overlappingRoles([...byRole.values()].map((group) => group.spec));
       const warnings = overlaps.map(([a, b]) => tr(`${a} and ${b} may edit the same files at the same time; make sure their tasks touch different files.`, `${a} 和 ${b} 可能同时改同一批文件，请确保它们的任务涉及不同文件。`));
-      run = await store.mutate(run.id, (current) => addBatch(current, { title: title?.trim() || excerpt(tasks[0].task, 60), reason: reason?.trim() ?? "", warnings: overlaps.map(([a, b]) => `${a} ↔ ${b}`), followUp: false }, now()));
+      const worktreeUnits = units.filter((unit) => unit.worktree);
+      const claimOverlaps = overlappingClaims(
+        worktreeUnits.map((unit) => ({ label: claimLabel(unit.spec.name, unit.worktree.name), paths: unit.worktree.paths ?? [] })),
+        liveClaims
+      );
+      const claimLines = claimOverlaps.map(({ a, b, paths }) => `${a} ↔ ${b}: ${paths.join(", ")}`);
+      const unclaimed = worktreeUnits.filter((unit) => !unit.worktree.paths).map((unit) => `${claimLabel(unit.spec.name, unit.worktree.name)}: ${tr("no paths claimed: overlap can't be checked", "未声明路径：无法检查重叠")}`);
+      warnings.push(...claimLines.map((line) => tr(`${line}: these worktree tasks may change the same files; they will conflict when merged.`, `${line}：这些工作树任务可能改同一批文件，合并时会冲突。`)), ...unclaimed);
+      run = await store.mutate(run.id, (current) => addBatch(current, { title: title?.trim() || excerpt(tasks[0].task, 60), reason: reason?.trim() ?? "", warnings: [...overlaps.map(([a, b]) => `${a} ↔ ${b}`), ...claimLines, ...unclaimed], followUp: false }, now()));
       const lines = [...refused];
       for (const { spec, tasks: parts, worktree } of units) {
         const task = parts.length === 1 ? parts[0] : parts.map((part, index) => `### ${tr("Part", "第")} ${index + 1}${zh ? " 部分" : ""}
@@ -10219,7 +10254,7 @@ ${part}`).join("\n\n");
         try {
           if (worktree) {
             const created = await orca().createChildWorktree({ parentPath: ctx.lead.path, name: worktree.name, base: worktree.base, issue: worktree.issue });
-            made = { ...created, name: worktree.name, base: worktree.base, ...worktree.issue !== void 0 ? { issue: worktree.issue } : {} };
+            made = { ...created, name: worktree.name, base: worktree.base, ...worktree.issue !== void 0 ? { issue: worktree.issue } : {}, ...worktree.paths ? { paths: worktree.paths } : {} };
           }
           const header = [made ? P.worktreeHeader(made) : "", headerFor(spec, lang)].filter(Boolean).join("\n\n");
           const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}

@@ -93,6 +93,7 @@ const team = (): Team => {
     roles: [
       { name: "api", agent: "claude", model: "haiku", folders: ["src/api"], instructions: "Writes the api.", surface: "terminal" },
       { name: "web", agent: "codex", model: "gpt-5.5", folders: ["src/web"], instructions: "Writes the web app.", surface: "terminal" },
+      { name: "docs", agent: "claude", model: "haiku", folders: [], instructions: "Writes the docs.", surface: "terminal" },
     ],
   });
   if (!checked.ok) throw new Error(checked.errors.join("\n"));
@@ -193,8 +194,8 @@ describe("a task in its own worktree", () => {
   it("records the worktree on the member", async () => {
     await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: ISSUE_URL, task: "x" }, { role: "web", worktree: "login-form", base: "fork/main", issue: 7, task: "y" }]);
     const [api, web] = fake.launched.map((entry) => store.member(entry.terminalId)!);
-    expect(api!.worktree).toEqual({ id: "repo::/repos/auth-token", path: "/worktrees/auth-token", name: "auth-token", branch: "member/auth-token", base: "fork/main", issue: ISSUE_URL });
-    expect(web!.worktree).toEqual({ id: "repo::/repos/login-form", path: "/worktrees/login-form", name: "login-form", branch: "member/login-form", base: "fork/main", issue: 7 });
+    expect(api!.worktree).toEqual({ id: "repo::/repos/auth-token", path: "/worktrees/auth-token", name: "auth-token", branch: "member/auth-token", base: "fork/main", issue: ISSUE_URL, paths: ["src/api"] });
+    expect(web!.worktree).toEqual({ id: "repo::/repos/login-form", path: "/worktrees/login-form", name: "login-form", branch: "member/login-form", base: "fork/main", issue: 7, paths: ["src/web"] });
   });
 
   it("starts two members in two worktrees for two tasks of one role, instead of merging them", async () => {
@@ -349,4 +350,106 @@ describe("tasks without a worktree", () => {
     expect(fake.creates()).toEqual([]);
     expect(store.members().every((member) => member.worktree === undefined)).toBe(true);
   }, 30_000);
+});
+
+describe("path claims on worktree tasks", () => {
+  const warningsOf = (text: string) => text.split("\n").filter((line) => line.includes(" ↔ "));
+  const batchWarnings = () => store.leadRun("lead1", true)!.batches.at(-1)!.warnings;
+
+  it("warns once, naming both members and the overlapping path, for two tasks of one call claiming src/a and src/a/b.ts", async () => {
+    const reply = await delegate([
+      { role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/a"], task: "One" },
+      { role: "web", worktree: "login-form", base: "fork/main", paths: ["src/a/b.ts"], task: "Two" },
+    ]);
+    expect(reply.isError).toBe(false);
+    const lines = warningsOf(reply.text);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("api (auth-token) ↔ web (login-form): src/a/b.ts");
+    expect(batchWarnings()).toEqual(["api (auth-token) ↔ web (login-form): src/a/b.ts"]);
+    // It warns and never refuses: both members started.
+    expect(fake.launched).toHaveLength(2);
+  });
+
+  it("warns about a claim a worktree member of an earlier call still holds, and keeps the claim on its record", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/shared/team.ts"], task: "One" }]);
+    expect(store.member(fake.launched[0]!.terminalId)!.worktree!.paths).toEqual(["src/shared/team.ts"]);
+    const reply = await delegate([{ role: "web", worktree: "login-form", base: "fork/main", paths: ["src/shared"], task: "Two" }]);
+    expect(reply.isError).toBe(false);
+    const lines = warningsOf(reply.text);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("api (auth-token) ↔ web (login-form): src/shared/team.ts");
+    expect(fake.launched).toHaveLength(2);
+  });
+
+  it("ignores the claim of a member that has finished", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/shared"], task: "One" }]);
+    await report(fake.launched[0]!.terminalId);
+    const reply = await delegate([{ role: "web", worktree: "login-form", base: "fork/main", paths: ["src/shared"], task: "Two" }]);
+    expect(warningsOf(reply.text)).toEqual([]);
+    expect(batchWarnings()).toEqual([]);
+  });
+
+  it("gives no warning for claims that don't overlap, within a call or across calls", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/api", "src/ab.ts"], task: "One" }]);
+    const reply = await delegate([
+      { role: "web", worktree: "login-form", base: "fork/main", paths: ["src/web", "src/a"], task: "Two" },
+      { role: "docs", worktree: "guide", base: "fork/main", paths: ["docs"], task: "Three" },
+    ]);
+    expect(reply.isError).toBe(false);
+    expect(warningsOf(reply.text)).toEqual([]);
+    expect(reply.text).not.toContain("Warnings:");
+    expect(batchWarnings()).toEqual([]);
+  });
+
+  it("falls back to the role's folders when the task claims no paths", async () => {
+    const reply = await delegate([
+      { role: "api", worktree: "auth-token", base: "fork/main", task: "One" },
+      { role: "web", worktree: "login-form", base: "fork/main", paths: ["src/api/routes"], task: "Two" },
+    ]);
+    expect(warningsOf(reply.text)).toEqual([expect.stringContaining("api (auth-token) ↔ web (login-form): src/api/routes")]);
+  });
+
+  it("warns that overlap can't be checked for a worktree task with neither paths nor role folders", async () => {
+    const reply = await delegate([{ role: "docs", worktree: "guide", base: "fork/main", task: "One" }, { role: "api", worktree: "auth-token", base: "fork/main", task: "Two" }]);
+    expect(reply.isError).toBe(false);
+    const lines = reply.text.split("\n").filter((line) => line.includes("no paths claimed"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("docs (guide)");
+    expect(batchWarnings()).toEqual(["docs (guide): no paths claimed: overlap can't be checked"]);
+    expect(store.member(fake.launched[0]!.terminalId)!.worktree!.paths).toBeUndefined();
+  });
+
+  it("refuses paths on a task without a worktree, and starts nothing", async () => {
+    const reply = await delegate([{ role: "api", paths: ["src/api"], task: "One" }, { role: "web", task: "Two" }]);
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain("paths go with a worktree");
+    expect(fake.calls).toEqual([]);
+    expect(fake.launched).toEqual([]);
+  });
+
+  it("checks tasks without a worktree as before: roles of one call whose folders overlap, and no claim warning", async () => {
+    const reply = await delegate([{ role: "api", task: "One" }, { role: "docs", task: "Two" }, { role: "web", task: "Three" }]);
+    // docs has no folders: it counts as everything, so it overlaps both.
+    expect(reply.text).toContain("api and docs may edit the same files at the same time");
+    expect(reply.text).toContain("docs and web may edit the same files at the same time");
+    expect(reply.text).not.toContain("api and web may");
+    expect(reply.text).not.toContain("no paths claimed");
+    expect(batchWarnings()).toEqual(["api ↔ docs", "docs ↔ web"]);
+  });
+
+  it("does not compare a task without a worktree with worktree members", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/api"], task: "One" }]);
+    const reply = await delegate([{ role: "web", task: "Two" }]);
+    expect(warningsOf(reply.text)).toEqual([]);
+    expect(reply.text).not.toContain("Warnings:");
+  });
+
+  it("writes the warning in Chinese for a Chinese team", async () => {
+    await store.setLead(lead("zh"));
+    const reply = await delegate([
+      { role: "api", worktree: "auth-token", base: "fork/main", paths: ["src/a"], task: "One" },
+      { role: "docs", worktree: "guide", base: "fork/main", task: "Two" },
+    ]);
+    expect(reply.text).toContain("未声明路径：无法检查重叠");
+  });
 });
