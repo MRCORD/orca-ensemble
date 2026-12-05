@@ -1,0 +1,326 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
+import { handleShim, initCollaboration } from "../src/worker/collab";
+import { Store, type LeadSession } from "../src/worker/store";
+import { checkTeam, type Team } from "../src/shared/team";
+
+const worker: OrcaWorker = {
+  api: { major: 1, minor: 9 },
+  host: { call: async <T,>() => ({}) as T, has: () => true },
+  commands: { register: () => ({ dispose() {} }) },
+  events: { on: () => ({ dispose() {} }) },
+  hooks: { on: () => ({ dispose() {} }) },
+  panels: { handle: () => ({ dispose() {} }), post() {} },
+  storage: { get: async () => null, set: async () => undefined },
+  settings: { get: async () => null },
+  log() {},
+};
+
+const LEAD_PATH = "/repos/proj";
+const ISSUE_URL = "https://github.com/MRCORD/orca-ensemble/issues/12";
+
+/** Orca without Orca: `worktree create` answers like the CLI, launches become terminal ids and record their path. */
+class FakeOrca extends OrcaAdapter {
+  calls: string[][] = [];
+  launched: { terminalId: string; path: string; prompt: string }[] = [];
+  sent: { terminalId: string; text: string }[] = [];
+  /** Paths whose launch fails. */
+  failLaunchAt = new Set<string>();
+  /** `worktree create` fails with this message. */
+  failCreate: string | null = null;
+  private nextTerminal = 1;
+  constructor() {
+    super(worker);
+  }
+  override async runCli<T>(args: string[]): Promise<T> {
+    this.calls.push(args);
+    if (args[0] === "worktree" && args[1] === "create") {
+      if (this.failCreate) throw new Error(this.failCreate);
+      const name = args[args.indexOf("--name") + 1]!;
+      return { worktree: { id: `repo::/repos/${name}`, path: `/worktrees/${name}`, branch: `refs/heads/member/${name}` } } as T;
+    }
+    return {} as T;
+  }
+  creates(): string[][] {
+    return this.calls.filter((args) => args[0] === "worktree" && args[1] === "create");
+  }
+  override async launch(input: { path: string; agent: string; prompt: string; surface?: "chat" | "terminal" }) {
+    if (this.failLaunchAt.has(input.path)) throw new Error("Orca could not start the agent.");
+    const terminalId = `term_m${this.nextTerminal++}`;
+    this.launched.push({ terminalId, path: input.path, prompt: input.prompt });
+    this.agents.set(terminalId, { terminalId, title: null, agent: input.agent, state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    return { terminalId, surface: input.surface ?? ("terminal" as const) };
+  }
+  override async send(terminalId: string, text: string) {
+    this.sent.push({ terminalId, text });
+    this.noteWorking(terminalId);
+    return true;
+  }
+  override async listAgents(_workspaceId?: string): Promise<AgentRow[]> {
+    return [...this.agents.values()];
+  }
+  override async terminalAlive() {
+    return true;
+  }
+  override async readTerminal() {
+    return [] as string[];
+  }
+  override async piModels() {
+    return [];
+  }
+  idle(terminalId: string) {
+    const row = this.agents.get(terminalId)!;
+    this.agents.set(terminalId, { ...row, state: "done", at: Date.now() });
+  }
+}
+
+const team = (): Team => {
+  const checked = checkTeam({
+    version: 1,
+    name: "notes",
+    mode: "delegation",
+    lead: { agent: "claude", model: "haiku", surface: "terminal" },
+    roles: [
+      { name: "api", agent: "claude", model: "haiku", folders: ["src/api"], instructions: "Writes the api.", surface: "terminal" },
+      { name: "web", agent: "codex", model: "gpt-5.5", folders: ["src/web"], instructions: "Writes the web app.", surface: "terminal" },
+    ],
+  });
+  if (!checked.ok) throw new Error(checked.errors.join("\n"));
+  return checked.team;
+};
+
+const lead = (language: "en" | "zh" = "en"): LeadSession => ({
+  terminalId: "lead1",
+  workspaceId: "w",
+  path: LEAD_PATH,
+  projectId: null,
+  projectName: "proj",
+  source: { kind: "inline" },
+  team: team(),
+  language,
+  mode: null,
+  locked: null,
+  roles: [],
+  brief: null,
+  agentSessionId: null,
+  createdAt: new Date().toISOString(),
+  endedAt: null,
+});
+
+let fake: FakeOrca;
+let store: Store;
+
+const delegate = (tasks: unknown[]) => handleShim({ command: "delegate", input: { tasks, title: "Work" }, terminalId: "lead1", workspaceId: "w", userDataPath: null, cwd: LEAD_PATH });
+const report = (terminalId: string) => handleShim({ command: "report", input: { result: "done" }, terminalId, workspaceId: "w", userDataPath: null, cwd: LEAD_PATH });
+
+beforeEach(async () => {
+  const root = mkdtempSync(join(tmpdir(), "omw-"));
+  fake = new FakeOrca();
+  store = new Store(join(root, ".data"));
+  await store.load();
+  initCollaboration(fake, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+  await store.setLead(lead());
+});
+
+describe("a task in its own worktree", () => {
+  it("creates a child worktree of the lead's checkout from the named base, with the issue as a reference, then launches the member there", async () => {
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: ISSUE_URL, task: "Add the token endpoint" }]);
+    expect(reply.isError).toBe(false);
+    expect(fake.creates()).toEqual([["worktree", "create", "--repo", `path:${LEAD_PATH}`, "--name", "auth-token", "--parent-worktree", `path:${LEAD_PATH}`, "--base-branch", "fork/main", "--reference", ISSUE_URL, "--setup", "inherit"]]);
+    expect(fake.creates()[0]).not.toContain("--agent");
+    expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/auth-token"]);
+    // The packet starts with where the member works and what it does with its commits.
+    const packet = fake.launched[0]!.prompt;
+    const task = packet.slice(packet.indexOf("## Task"));
+    expect(task.startsWith("## Task\nYour worktree: `/worktrees/auth-token`\nBranch: `member/auth-token`\nIssue: " + ISSUE_URL + "\nCommit on this branch; don't push and don't open a PR.")).toBe(true);
+    expect(task).toContain("Add the token endpoint");
+  });
+
+  it("passes an issue number as --issue, not as a reference", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: 12, task: "x" }]);
+    const create = fake.creates()[0]!;
+    expect(create.slice(create.indexOf("--base-branch"))).toEqual(["--base-branch", "fork/main", "--issue", "12", "--setup", "inherit"]);
+    expect(create).not.toContain("--reference");
+    expect(fake.launched[0]!.prompt).toContain("Issue: #12");
+  });
+
+  it("creates no issue arguments when the task names no issue", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "origin/main", task: "x" }]);
+    const create = fake.creates()[0]!;
+    expect(create).not.toContain("--issue");
+    expect(create).not.toContain("--reference");
+    expect(fake.launched[0]!.prompt).not.toContain("Issue:");
+  });
+
+  it("refuses a worktree without a base, naming what is missing, and creates and starts nothing", async () => {
+    const reply = await delegate([{ role: "api", worktree: "auth-token", issue: 12, task: "x" }, { role: "web", task: "y" }]);
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain("needs base");
+    expect(reply.text).toContain("PR merges into");
+    expect(fake.calls).toEqual([]);
+    expect(fake.launched).toEqual([]);
+  });
+
+  it("refuses a base or an issue without a worktree, and creates and starts nothing", async () => {
+    for (const extra of [{ base: "origin/main" }, { issue: 12 }, { issue: ISSUE_URL }]) {
+      const reply = await delegate([{ role: "api", task: "x", ...extra }]);
+      expect(reply.isError).toBe(true);
+      expect(reply.text).toContain("go with a worktree");
+    }
+    expect(fake.calls).toEqual([]);
+    expect(fake.launched).toEqual([]);
+  });
+
+  it("refuses a worktree name that is not lowercase letters, digits and hyphens", async () => {
+    for (const worktree of ["Auth", "-auth", "auth token", "a".repeat(49)]) {
+      const reply = await delegate([{ role: "api", worktree, base: "origin/main", task: "x" }]);
+      expect(reply.isError, worktree).toBe(true);
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("records the worktree on the member", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: ISSUE_URL, task: "x" }, { role: "web", worktree: "login-form", base: "fork/main", issue: 7, task: "y" }]);
+    const [api, web] = fake.launched.map((entry) => store.member(entry.terminalId)!);
+    expect(api!.worktree).toEqual({ id: "repo::/repos/auth-token", path: "/worktrees/auth-token", name: "auth-token", branch: "member/auth-token", base: "fork/main", issue: ISSUE_URL });
+    expect(web!.worktree).toEqual({ id: "repo::/repos/login-form", path: "/worktrees/login-form", name: "login-form", branch: "member/login-form", base: "fork/main", issue: 7 });
+  });
+
+  it("starts two members in two worktrees for two tasks of one role, instead of merging them", async () => {
+    const reply = await delegate([
+      { role: "api", worktree: "auth-token", base: "fork/main", task: "Token endpoint" },
+      { role: "api", worktree: "auth-refresh", base: "fork/main", task: "Refresh endpoint" },
+    ]);
+    expect(reply.isError).toBe(false);
+    expect(fake.creates().map((args) => args[args.indexOf("--name") + 1])).toEqual(["auth-token", "auth-refresh"]);
+    expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/auth-token", "/worktrees/auth-refresh"]);
+    expect(fake.launched[0]!.prompt).toContain("Token endpoint");
+    expect(fake.launched[0]!.prompt).not.toContain("Refresh endpoint");
+    expect(fake.launched[1]!.prompt).toContain("Refresh endpoint");
+    expect(store.leadRun("lead1", true)!.members.map((member) => member.title)).toEqual(["api", "api 2"]);
+  });
+
+  it("starts a new member for a role whose member finished and is idle, where a task without a worktree would continue it", async () => {
+    await delegate([{ role: "api", task: "First" }]);
+    const first = fake.launched[0]!.terminalId;
+    await report(first);
+    fake.idle(first);
+    // Control: without a worktree the finished member continues.
+    await delegate([{ role: "api", task: "Second" }]);
+    expect(fake.launched).toHaveLength(1);
+    expect(fake.sent.map((entry) => entry.terminalId)).toEqual([first]);
+    await report(first);
+    fake.idle(first);
+
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "Third" }]);
+    expect(reply.isError).toBe(false);
+    expect(fake.launched).toHaveLength(2);
+    expect(fake.launched[1]!.path).toBe("/worktrees/auth-token");
+    expect(fake.sent.map((entry) => entry.terminalId)).toEqual([first]);
+    expect(reply.text).toContain("started");
+  }, 30_000);
+
+  it("starts a worktree task while the role's other member is still working", async () => {
+    await delegate([{ role: "api", task: "First" }]);
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "Second" }]);
+    expect(reply.isError).toBe(false);
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH, "/worktrees/auth-token"]);
+  });
+
+  it("never gives a task without a worktree to a member that works in one", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "First" }]);
+    const worktreeMember = fake.launched[0]!.terminalId;
+    await report(worktreeMember);
+    fake.idle(worktreeMember);
+    const reply = await delegate([{ role: "api", task: "Second" }]);
+    expect(reply.isError).toBe(false);
+    expect(fake.sent).toEqual([]);
+    expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/auth-token", LEAD_PATH]);
+  }, 30_000);
+
+  it("refuses only the task with a worktree name another task of the call already has, and starts the others", async () => {
+    const reply = await delegate([
+      { role: "api", worktree: "shared", base: "fork/main", task: "One" },
+      { role: "web", worktree: "shared", base: "fork/main", task: "Two" },
+      { role: "web", worktree: "other", base: "fork/main", task: "Three" },
+      { role: "api", task: "Four" },
+    ]);
+    expect(reply.isError).toBe(false);
+    const lines = reply.text.split("\n");
+    expect(lines.filter((line) => line.includes("not started"))).toHaveLength(1);
+    expect(lines.find((line) => line.includes("not started"))).toMatch(/web \(worktree shared\): not started: another task of this call already uses that worktree name/);
+    expect(fake.creates().map((args) => args[args.indexOf("--name") + 1])).toEqual(["shared", "other"]);
+    expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/shared", "/worktrees/other", LEAD_PATH]);
+  });
+
+  it("refuses a worktree name a live member of the lead already works in", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "One" }]);
+    const reply = await delegate([{ role: "web", worktree: "auth-token", base: "fork/main", task: "Two" }, { role: "web", worktree: "login-form", base: "fork/main", task: "Three" }]);
+    expect(reply.text).toMatch(/web \(worktree auth-token\): not started: a member of yours already works in that worktree/);
+    expect(fake.creates()).toHaveLength(2);
+    expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/auth-token", "/worktrees/login-form"]);
+  });
+
+  it("refuses the whole call, creating nothing, when every task is refused", async () => {
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "One" }]);
+    fake.calls = [];
+    const again = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "Two" }]);
+    expect(again.isError).toBe(true);
+    expect(again.text).toContain("auth-token");
+    expect(fake.calls).toEqual([]);
+    expect(fake.launched).toHaveLength(1);
+  });
+
+  it("keeps the worktree and names its path when the launch fails after it was created", async () => {
+    fake.failLaunchAt.add("/worktrees/auth-token");
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "One" }, { role: "web", task: "Two" }]);
+    expect(reply.isError).toBe(false);
+    const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
+    expect(line).toContain("api");
+    expect(line).toContain("Orca could not start the agent.");
+    expect(line).toContain("/worktrees/auth-token");
+    expect(line).toContain("kept");
+    // Nothing removes it, and the other task still started.
+    expect(fake.calls.some((args) => args[0] === "worktree" && args[1] !== "create")).toBe(false);
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
+  });
+
+  it("reports a worktree Orca could not create as not started, without a kept worktree, and still starts the other tasks", async () => {
+    fake.failCreate = "base branch not found";
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/nope", task: "One" }, { role: "web", task: "Two" }]);
+    expect(reply.isError).toBe(false);
+    const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
+    expect(line).toContain("base branch not found");
+    expect(line).not.toContain("kept");
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
+  });
+
+  it("writes the packet header in Chinese for a Chinese team", async () => {
+    await store.setLead(lead("zh"));
+    await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: 12, task: "x" }]);
+    const packet = fake.launched[0]!.prompt;
+    expect(packet).toContain("你的工作树：`/worktrees/auth-token`\n分支：`member/auth-token`\n议题（issue）：#12\n在这个分支上提交；不要推送，也不要创建 PR。");
+  });
+});
+
+describe("tasks without a worktree", () => {
+  it("run in the lead's checkout, merge per role, continue a finished member, and create no worktree", async () => {
+    const reply = await delegate([{ role: "api", task: "One" }, { role: "api", task: "Two" }, { role: "web", task: "Three" }]);
+    expect(reply.isError).toBe(false);
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH, LEAD_PATH]);
+    expect(fake.launched[0]!.prompt).toContain("### Part 1\nOne");
+    expect(fake.launched[0]!.prompt).toContain("### Part 2\nTwo");
+    const first = fake.launched[0]!.terminalId;
+    await report(first);
+    await report(fake.launched[1]!.terminalId);
+    fake.idle(first);
+    await delegate([{ role: "api", task: "Four" }]);
+    expect(fake.launched).toHaveLength(2);
+    expect(fake.sent.map((entry) => entry.terminalId)).toEqual([first]);
+    expect(fake.creates()).toEqual([]);
+    expect(store.members().every((member) => member.worktree === undefined)).toBe(true);
+  }, 30_000);
+});

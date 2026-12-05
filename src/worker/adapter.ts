@@ -439,6 +439,25 @@ export class OrcaAdapter {
     return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
   }
 
+  /**
+   * Creates a worktree for one task as a child of the worktree at `parentPath`, from the branch `base`, and starts
+   * nothing in it. `base` is always named: Orca's own default can be another repository's branch (the upstream's, in a
+   * fork). An issue URL is attached as a reference, which names its repository; a number is resolved by Orca against
+   * the project's `origin`.
+   */
+  async createChildWorktree(input: { parentPath: string; name: string; base: string; issue?: string | number }): Promise<{ id: string; path: string; branch: string }> {
+    const args = ["worktree", "create", "--repo", `path:${input.parentPath}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
+    if (typeof input.issue === "string") args.push("--reference", input.issue);
+    else if (input.issue !== undefined) args.push("--issue", String(input.issue));
+    args.push("--setup", "inherit");
+    const result = await this.runCli<{ worktree?: { id?: string; path?: string; branch?: string } }>(args, 180_000);
+    const made = result?.worktree;
+    if (!made?.id || !made.path) throw new Error("Orca did not report the new worktree.");
+    const reported = made.branch?.replace(/^refs\/heads\//, "");
+    const branch = reported || (await new Promise<string>((resolve) => execFile("git", ["-C", made.path!, "branch", "--show-current"], (error, stdout) => resolve(error ? "" : String(stdout).trim()))));
+    return { id: made.id, path: made.path, branch };
+  }
+
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle: string, title: string): Promise<void> {
     const args = isChatHandle(handle) ? ["chat", "rename", "--session", chatSessionId(handle), "--name", title] : ["terminal", "rename", "--terminal", handle, "--title", title];

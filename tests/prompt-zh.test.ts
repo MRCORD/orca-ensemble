@@ -76,6 +76,7 @@ function cases(): Array<[string, string, string]> {
     both("memberSystemPrompt (no folders)", (m) => m.memberSystemPrompt, team, freeRole),
     both("roleHeader", (m) => m.roleHeader, role),
     both("delegationTaskPrompt", (m) => m.delegationTaskPrompt, delegation, "Write the schema for users."),
+    both("worktreeHeader", (m) => m.worktreeHeader, { path: "/work/auth-token", branch: "member/auth-token", issue: 12 }),
     both("teamKickoffPrompt", (m) => m.teamKickoffPrompt, plain, brief, [role, freeRole], role, "Your role in this session: api."),
     both("teamKickoffPrompt (plan approval, nothing ready)", (m) => m.teamKickoffPrompt, gated, brief, [role, freeRole], freeRole),
     both("assignmentPrompt", (m) => m.assignmentPrompt, plain, { ...task, feedback: "Missing tests" }, "header"),
