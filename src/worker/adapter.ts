@@ -441,18 +441,19 @@ export class OrcaAdapter {
     return { terminalId, surface: ran };
   }
 
-  /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
-  async createWorkspace(input: { projectPath: string; name: string; agent: string; model?: string; effort?: string; prompt: string; baseBranch?: string; surface?: Surface; as?: string | null }): Promise<{ terminalId: string; workspaceId: string; path: string; surface: Surface }> {
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
+  /** Creates a worktree workspace in a project and starts nothing in it: the lead starts once its team is known. */
+  async createWorkspace(input: { projectPath: string; name: string; baseBranch?: string }): Promise<{ workspaceId: string; path: string }> {
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--activate"];
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    const result = await this.launchCli<{ worktree: { id: string; path: string }; launch?: { outcome?: { kind?: string; handle?: string } }; agentTerminalHandle?: string }>(args, 180_000, input.as);
-    const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
-    if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
-    const ran: Surface = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
-    this.noteLaunched(terminalId, input.agent, ran);
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
+    const result = await this.runCli<{ worktree?: { id?: string; path?: string } }>(args, 180_000);
+    const made = result?.worktree;
+    if (!made?.id || !made.path) throw new Error("Orca did not report the new worktree.");
+    return { workspaceId: made.id, path: made.path };
+  }
+
+  /** Removes a worktree this plugin just created and nothing ran in, with its branch. */
+  async discardWorkspace(workspaceId: string): Promise<void> {
+    await this.runCli(["worktree", "rm", "--worktree", `id:${workspaceId}`, "--delete-branch"], 120_000);
   }
 
   /**

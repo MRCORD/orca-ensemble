@@ -149,7 +149,13 @@ export interface StartInput {
   projectPath?: string;
   workspacePath?: string;
   newWorkspace?: { name: string; baseBranch?: string };
-  team: { kind: "file"; file: string; root: string } | { kind: "preset"; presetId: string } | { kind: "inline"; team: Team };
+  /**
+   * The team: a team file (`file`, under `root`), a preset, a team given inline, or `named`, which a start in a new
+   * worktree uses: the team file called `name` in `root` (the project's checkout), else in the new worktree (which has
+   * one merged on the remote that the checkout has not pulled), else the preset `presetId`. A null `name` takes the
+   * only team file there, else the "Default team" setting, else `presetId`.
+   */
+  team: { kind: "file"; file: string; root: string } | { kind: "preset"; presetId: string } | { kind: "inline"; team: Team } | { kind: "named"; name: string | null; root: string; presetId?: string };
   request: string;
   mode?: TeamMode;
   language?: PromptLanguage;

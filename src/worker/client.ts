@@ -367,16 +367,25 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const language = text(flags.language);
       if (language && !isPromptLanguage(language)) return fail("--language takes zh or en.");
       // The team: a preset (--preset), a team file of the project (by name or path), a preset by name, the project's
-      // only team, or the "Default team" setting.
+      // only team, or the "Default team" setting. For a new worktree the worker resolves it once the worktree exists,
+      // so a team file merged on the remote but not pulled into the project's checkout is found in the worktree.
       const presetWanted = text(flags.preset);
       if (flags.preset !== undefined && !presetWanted) return fail("--preset takes a preset's name or id (`orca-ensemble presets` lists them).");
       if (presetWanted && flags.team !== undefined) return fail("Give --team or --preset, not both.");
+      const worktree = text(flags.worktree);
       let file: ProjectView["teams"][number] | undefined;
       let preset: (typeof state.presets)[number] | undefined;
+      let team: StartInput["team"];
       if (presetWanted) {
         const picked = pickPreset(state.presets, presetWanted);
         if (typeof picked === "string") return fail(picked);
         preset = picked;
+        team = { kind: "preset", presetId: preset.id };
+      } else if (worktree) {
+        const named = text(flags.team) ?? null;
+        const fallback = named ?? (state.settings.defaultTeam || null);
+        const picked = fallback ? pickPreset(state.presets, fallback) : undefined;
+        team = { kind: "named", name: named, root: project.path, ...(picked && typeof picked !== "string" ? { presetId: picked.id } : {}) };
       } else {
         const wanted = text(flags.team) ?? (project.teams.length === 1 ? project.teams[0]!.file : state.settings.defaultTeam || undefined);
         if (!wanted) return fail(`${project.name} has ${project.teams.length ? `${project.teams.length} teams` : "no team file"}: name one with --team (${project.teams.map((team) => team.title).join(", ") || "none"}) or a preset with --preset (${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}).`);
@@ -387,18 +396,18 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
           preset = typeof picked === "string" ? undefined : picked;
         }
         if (!file && !preset) return fail(`No team or preset "${wanted}" for ${project.name}. Teams: ${project.teams.map((team) => team.title).join(", ") || "none"}; presets: ${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}.`);
+        if (file?.errors.length) return fail(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
+        team = file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset!.id };
       }
-      if (file?.errors.length) return fail(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
-      const worktree = text(flags.worktree);
       const input: StartInput = {
         ...(worktree ? { projectPath: project.path, newWorkspace: { name: worktree } } : { workspacePath: path }),
-        team: file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset!.id },
+        team,
         request: requestText,
         ...(mode ? { mode: mode as TeamMode } : {}),
         ...(language ? { language: language as "zh" | "en" } : {}),
       };
       const started = await api.start(input);
-      const head = [`Started ${file ? `the team ${file.title}` : `the preset ${teamTitle(preset!.team)}`} in ${started.path}.`, `Lead: ${started.terminalId}`];
+      const head = [`Started ${file ? `the team ${file.title}` : preset ? `the preset ${teamTitle(preset.team)}` : started.team} in ${started.path}.`, `Lead: ${started.terminalId}`];
       if (flags.wait) {
         const waited = await waitFor(started.terminalId, Number(text(flags.wait) ?? 540) || 540);
         return { ...waited, text: [...head, "", waited.text].join("\n"), data: { started, ...(waited.data as object) } };
