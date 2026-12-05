@@ -180,6 +180,16 @@ export function roleHeader(role: RoleNote): string {
   ].filter(Boolean).join("");
 }
 
+/** The start of a task packet for a task in its own worktree: where it works, and what it does with its commits. */
+export function worktreeHeader(worktree: { path: string; branch: string; issue?: string | number }): string {
+  return [
+    `你的工作树：\`${worktree.path}\``,
+    `分支：\`${worktree.branch}\``,
+    worktree.issue === undefined ? "" : `议题（issue）：${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
+    "在这个分支上提交；不要推送，也不要创建 PR。",
+  ].filter(Boolean).join("\n");
+}
+
 /** A delegated task: the member sees only this. */
 export function delegationTaskPrompt(run: Run, task: string): string {
   return [

@@ -29,7 +29,7 @@ export interface SessionRole {
 export interface LeadSession {
   terminalId: string;
   workspaceId: string | null;
-  /** The lead's checkout; members run here too. */
+  /** The lead's checkout; members without a worktree run here too. */
   path: string;
   projectId: string | null;
   projectName: string;
@@ -61,6 +61,8 @@ export interface MemberSession {
   orcaRunId?: string;
   /** The Orca task its dispatch is for: its `worker_done` names it. */
   orcaTaskId?: string;
+  /** The child worktree the member was started in for one task; set only when the task asked for one. */
+  worktree?: { id: string; path: string; name: string; branch: string; base: string; issue?: string | number };
   /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
   agentSessionId?: string;
   title: string;

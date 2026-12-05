@@ -22,7 +22,7 @@ import { isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared
 import { LaunchRefused, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
-import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
+import { asActor, newLaunchId, type LeadSession, type MemberSession, type SessionRole, type Store } from "./store";
 import { claudeTranscript, claudeTurn, lastReplyFromScreen, typedAfter } from "./transcripts";
 
 const BOARD_LIMIT = 24_000;
@@ -214,7 +214,8 @@ export function noteAgentWorking(terminalId: string): void {
 /** The role's idle member for this lead on the role's agent and model. */
 async function reusableMember(leadId: string, spec: MemberSpec): Promise<string | "busy" | null> {
   const lead = store.lead(leadId);
-  const mine = store.members().filter((member) => member.leadTerminalId === leadId && key(member.role) === key(spec.name) && sameRuntime(member, spec)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // A worktree member belongs to its sub-issue: another task of the role never continues it.
+  const mine = store.members().filter((member) => member.leadTerminalId === leadId && !member.worktree && key(member.role) === key(spec.name) && sameRuntime(member, spec)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   let busy = false;
   for (const member of mine) {
     if (!(await agentAlive(member.terminalId, lead?.workspaceId ?? null))) continue;
@@ -229,8 +230,9 @@ async function reusableMember(leadId: string, spec: MemberSpec): Promise<string 
  * Orca's own launch takes the model; where it refuses one for an agent (pi before 1.4.261), the agent is started in a
  * terminal and the launch hook adds the CLI's own model flags, after resolving the model against the agent's list.
  */
-async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prompt: string, lang: PromptLanguage): Promise<{ agentId: string; title: string; continued: boolean; surface: Surface; note: string | null }> {
-  const existing = await reusableMember(leadId, spec);
+async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prompt: string, lang: PromptLanguage, worktree?: MemberSession["worktree"]): Promise<{ agentId: string; title: string; continued: boolean; surface: Surface; note: string | null }> {
+  // A task with its own worktree always starts a new member there; it never continues one.
+  const existing = worktree ? null : await reusableMember(leadId, spec);
   if (existing === "busy") throw new Error(lang === "zh" ? `${spec.name} 正忙于其他工作；请等它完成，或把工作交给别的角色。` : `${spec.name} is busy with other work; wait for it to finish, or give the work to another role.`);
   if (existing) {
     // Through sendMember, so a reused member's dispatch stops speaking for its next turn: a typed new task leaves the
@@ -247,7 +249,8 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   const systemPrompt = P.memberSystemPrompt(ctx.team, spec);
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
-  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, title };
+  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, surface: wanted, ...(worktree ? { worktree } : {}), title };
+  const path = worktree?.path ?? ctx.lead.path;
   await store.addLaunch({ id: launchId, kind: "member", prompt, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   // The marker lets the launch hook tie this launch to its terminal; agents without a system prompt get the
   // standing instructions in their first message. A chat has no launch hook: it gets the instructions and the command's
@@ -258,11 +261,11 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   let started: { terminalId: string; surface: Surface };
   try {
     // As the lead when it is the one calling: the launch then shows in its chat as a handoff to this member.
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, surface: wanted, as: leadId });
+    started = await orca().launch({ path, agent: spec.agent, model, effort: spec.effort, prompt: wanted === "chat" ? forChat : forTerminal, surface: wanted, as: leadId });
   } catch (error) {
     if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
     notes = [lang === "zh" ? `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。` : `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path, agent: spec.agent, model, effort: spec.effort, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   const { terminalId } = started;
   const ran = started.surface;
@@ -293,7 +296,7 @@ async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId:
   if (!orcaRun) return null;
   if (teamRun.orcaRunId !== orcaRun) await store.mutate(teamRun.id, (current) => ({ ...current, orcaRunId: orcaRun }));
   // The spec is the role, not the task: Orca queues it as another turn, and the task is already in the launch prompt.
-  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path });
+  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: store.member(member.agentId)?.worktree?.path ?? ctx.lead.path });
   if (!dispatch) return lang === "zh" ? `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。` : `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`;
   const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
   if (live && live.state !== "working" && live.state !== "attention") {
@@ -1292,6 +1295,9 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         role: z.string().min(1).describe(tr(`A fixed role, a role you formed, a new job name such as api or tester (with candidate), or "${HELPER}" (teams without candidates) when nothing fits. The member is named after it.`, `固定角色、你建的角色、新的岗位名（例如 api 或 tester，同时填 candidate），或在都不合适时用 "${HELPER}"（仅限没有候选成员的团队）。成员以它命名。`)),
         candidate: z.string().optional().describe(tr("For a new job name: the candidate that does it (assign by its description); the role is formed on it for this session. Reuse the role name for later work on the same job.", "新岗位名时填：由哪个候选成员来做（按其描述分工）；会在它上面为本会话建好这个角色。之后同一岗位的工作继续用这个角色名。")),
         task: z.string().min(1).describe(tr("A self-contained task: context, files, acceptance criteria and what to report back", "独立完整的任务：背景、文件、验收标准，以及要汇报什么")),
+        worktree: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/).optional().describe(tr("Name of a new child worktree for this task (lowercase letters, digits and hyphens): its member works there on its own branch, commits on it, and does not push. The task always gets a new member, never one the role already has. Requires base.", "为这个任务新建的子工作树的名字（小写字母、数字和连字符）：它的成员在自己的分支上工作并提交，不推送。这个任务总是由新成员完成，不会沿用角色已有的成员。需要同时填 base。")),
+        base: z.string().min(1).optional().describe(tr("With worktree (required): the remote branch the PR will merge into, such as origin/main, or fork/main in a fork. There is no default: Orca's own default can be another repository's branch.", "与 worktree 一起使用（必填）：PR 要合并进的远程分支，例如 origin/main；在 fork 中是 fork/main。没有默认值：Orca 自己的默认值可能是另一个仓库的分支。")),
+        issue: z.union([z.string().url(), z.number().int().positive()]).optional().describe(tr("With worktree: the GitHub issue this task delivers, as its URL (preferred: it names its repository) or its number (Orca resolves it against the project's origin).", "与 worktree 一起使用：这个任务要完成的 GitHub issue，填它的 URL（推荐：URL 会指明所属仓库）或编号（Orca 会按项目的 origin 解析）。")),
       })).min(1).max(8),
       title: z.string().optional().describe(tr("A short title for the user's request", "用户需求的简短标题")),
       reason: z.string().optional().describe(tr("In auto mode: why delegation fits this request", "自动模式下：为什么这个需求适合委派")),
@@ -1301,14 +1307,47 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       if (!allowsMode(ctx.effective, "delegation")) return fail(refusal(ctx));
       const resolved = jobRoles(ctx, tasks);
       if (typeof resolved === "string") return fail(resolved);
-      // Several tasks for one role go to that role as one task, so its member works through them in order.
-      const byRole = new Map<string, { spec: MemberSpec; tasks: string[] }>();
-      tasks.forEach((entry, index) => {
-        const spec = resolved.specs[index]!;
-        const group = byRole.get(key(spec.name)) ?? { spec, tasks: [] };
-        group.tasks.push(entry.task.trim());
-        byRole.set(key(spec.name), group);
+      const misplaced = tasks.flatMap((entry, index) => {
+        const at = `${tr("Task", "任务")} ${index + 1} (${entry.role})`;
+        if (!entry.worktree && (entry.base !== undefined || entry.issue !== undefined)) return [tr(`${at}: base and issue go with a worktree; give it a worktree name, or drop them.`, `${at}：base 和 issue 要和 worktree 一起使用；请填 worktree 名，或去掉它们。`)];
+        if (entry.worktree && entry.base === undefined) return [tr(`${at}: a worktree needs base, the branch its PR merges into (such as origin/main, or fork/main in a fork). Ask the user if you don't know it.`, `${at}：worktree 需要 base，即它的 PR 要合并进的分支（例如 origin/main；在 fork 中是 fork/main）。不确定就问用户。`)];
+        return [];
       });
+      if (misplaced.length) return fail(misplaced.join("\n"));
+      // A task with a worktree is one member of its own; the other tasks of a role go to that role as one task, so its
+      // member works through them in order.
+      type Unit = { spec: MemberSpec; tasks: string[]; worktree?: { name: string; base: string; issue?: string | number } };
+      const units: Unit[] = [];
+      const byRole = new Map<string, Unit>();
+      const refused: string[] = [];
+      const names = new Set<string>();
+      const lead = store.lead(agent.id);
+      const taken = new Set<string>();
+      for (const member of store.members()) {
+        if (member.leadTerminalId === agent.id && member.worktree && (await agentAlive(member.terminalId, lead?.workspaceId ?? null))) taken.add(member.worktree.name);
+      }
+      for (const [index, entry] of tasks.entries()) {
+        const spec = resolved.specs[index]!;
+        if (entry.worktree) {
+          const name = entry.worktree;
+          const why = names.has(name) ? tr("another task of this call already uses that worktree name", "本次调用中已有另一个任务使用这个工作树名") : taken.has(name) ? tr("a member of yours already works in that worktree", "你的一个成员已在这个工作树里工作") : null;
+          if (why) {
+            refused.push(`- ${spec.name} (${tr("worktree", "工作树")} ${name}): ${tr("not started", "未启动")}: ${why}; ${tr("pick another name", "请换一个名字")}`);
+            continue;
+          }
+          names.add(name);
+          units.push({ spec, tasks: [entry.task.trim()], worktree: { name, base: entry.base!, ...(entry.issue !== undefined ? { issue: entry.issue } : {}) } });
+          continue;
+        }
+        const group = byRole.get(key(spec.name));
+        if (group) group.tasks.push(entry.task.trim());
+        else {
+          const fresh: Unit = { spec, tasks: [entry.task.trim()] };
+          byRole.set(key(spec.name), fresh);
+          units.push(fresh);
+        }
+      }
+      if (!units.length) return fail(refused.join("\n"));
       let run = store.leadRun(agent.id, true);
       if (run && run.mode !== "delegation") {
         const blocked = await closeActive(agent.id, lang);
@@ -1316,7 +1355,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         run = undefined;
       }
       if (run) {
-        const busy = [...byRole.values()].filter((group) => run!.members.some((member) => key(member.role) === key(group.spec.name) && (member.state === "working" || member.state === "attention")));
+        // A role's members in their own worktrees don't make its other tasks wait: those start new members.
+        const busy = [...byRole.values()].filter((group) => run!.members.some((member) => key(member.role) === key(group.spec.name) && !store.member(member.agentId)?.worktree && (member.state === "working" || member.state === "attention")));
         if (busy.length) return fail(tr(`${busy.map((group) => group.spec.name).join(", ")} still work on run ${run.id}: end your turn until they report (the plugin tells you), or use ${L.send} to change their task.`, `${busy.map((group) => group.spec.name).join(", ")} 还在运行 ${run.id} 中工作：先结束你的回合等它们汇报（插件会通知你），或用 ${L.send} 修改它们的任务。`));
       }
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
@@ -1331,12 +1371,17 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const warnings = overlaps.map(([a, b]) => tr(`${a} and ${b} may edit the same files at the same time; make sure their tasks touch different files.`, `${a} 和 ${b} 可能同时改同一批文件，请确保它们的任务涉及不同文件。`));
       // The split is recorded before the packets go out, so the dashboard shows it first.
       run = await store.mutate(run.id, (current) => addBatch(current, { title: title?.trim() || excerpt(tasks[0]!.task, 60), reason: reason?.trim() ?? "", warnings: overlaps.map(([a, b]) => `${a} ↔ ${b}`), followUp: false }, now()));
-      const lines: string[] = [];
-      for (const { spec, tasks: parts } of byRole.values()) {
+      const lines: string[] = [...refused];
+      for (const { spec, tasks: parts, worktree } of units) {
         const task = parts.length === 1 ? parts[0]! : parts.map((part, index) => `### ${tr("Part", "第")} ${index + 1}${zh ? " 部分" : ""}\n${part}`).join("\n\n");
-        const header = headerFor(spec, lang);
+        let made: MemberSession["worktree"];
         try {
-          const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}\n\n${task}` : task), lang);
+          if (worktree) {
+            const created = await orca().createChildWorktree({ parentPath: ctx.lead.path, name: worktree.name, base: worktree.base, issue: worktree.issue });
+            made = { ...created, name: worktree.name, base: worktree.base, ...(worktree.issue !== undefined ? { issue: worktree.issue } : {}) };
+          }
+          const header = [made ? P.worktreeHeader(made) : "", headerFor(spec, lang)].filter(Boolean).join("\n\n");
+          const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}\n\n${task}` : task), lang, made);
           run = await store.mutate(run.id, (current) => mirrorTask(upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task }, now()), spec.name, started.agentId, started.title, task));
           run = await store.log(run.id, [contextEvent(started.agentId, spec, started.continued)]);
           lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员") : tr("started", "已启动")}`);
@@ -1345,7 +1390,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
           const attached = await attachWorker(ctx, agent.id, started, spec, lang);
           if (attached) lines.push(`  ${attached}`);
         } catch (error) {
-          lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error instanceof Error ? error.message : String(error)}`);
+          const kept = made ? tr(` The worktree was created and is kept at ${made.path}.`, ` 工作树已创建并保留在 ${made.path}。`) : "";
+          lines.push(`- ${spec.name}: ${tr("not started", "未启动")}: ${error instanceof Error ? error.message : String(error)}${kept}`);
         }
       }
       return ok([

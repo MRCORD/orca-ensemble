@@ -439,6 +439,27 @@ export class OrcaAdapter {
     return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
   }
 
+  /**
+   * Creates a worktree for one task as a child of the worktree at `parentPath`, from the branch `base`, and starts
+   * nothing in it. `base` is always named: Orca's own default can be another repository's branch (the upstream's, in a
+   * fork). An issue URL is attached as a reference, which names its repository; a number is resolved by Orca against
+   * the project's `origin`.
+   */
+  async createChildWorktree(input: { parentPath: string; name: string; base: string; issue?: string | number }): Promise<{ id: string; path: string; branch: string }> {
+    // Orca's --repo takes the repository, not a worktree path: its id is on the parent's own record.
+    const parent = await this.runCli<{ worktree?: { repoId?: string } }>(["worktree", "show", "--worktree", `path:${input.parentPath}`]);
+    const repoId = parent?.worktree?.repoId;
+    if (!repoId) throw new Error(`Orca does not know the worktree at ${input.parentPath}.`);
+    const args = ["worktree", "create", "--repo", `id:${repoId}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
+    if (typeof input.issue === "string") args.push("--reference", input.issue);
+    else if (input.issue !== undefined) args.push("--issue", String(input.issue));
+    args.push("--setup", "inherit");
+    const result = await this.runCli<{ worktree?: { id?: string; path?: string; branch?: string } }>(args, 180_000);
+    const made = result?.worktree;
+    if (!made?.id || !made.path || !made.branch) throw new Error("Orca did not report the new worktree.");
+    return { id: made.id, path: made.path, branch: made.branch.replace(/^refs\/heads\//, "") };
+  }
+
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle: string, title: string): Promise<void> {
     const args = isChatHandle(handle) ? ["chat", "rename", "--session", chatSessionId(handle), "--name", title] : ["terminal", "rename", "--terminal", handle, "--title", title];

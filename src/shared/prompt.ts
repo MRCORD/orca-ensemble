@@ -167,6 +167,16 @@ export function roleHeader(role: RoleNote): string {
   ].filter(Boolean).join(" ");
 }
 
+/** The start of a task packet for a task in its own worktree: where it works, and what it does with its commits. */
+export function worktreeHeader(worktree: { path: string; branch: string; issue?: string | number }): string {
+  return [
+    `Your worktree: \`${worktree.path}\``,
+    `Branch: \`${worktree.branch}\``,
+    worktree.issue === undefined ? "" : `Issue: ${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
+    "Commit on this branch; don't push and don't open a PR.",
+  ].filter(Boolean).join("\n");
+}
+
 /** A delegated task: the member sees only this. */
 export function delegationTaskPrompt(run: Run, task: string): string {
   return [
