@@ -446,7 +446,11 @@ export class OrcaAdapter {
    * the project's `origin`.
    */
   async createChildWorktree(input: { parentPath: string; name: string; base: string; issue?: string | number }): Promise<{ id: string; path: string; branch: string }> {
-    const args = ["worktree", "create", "--repo", `path:${input.parentPath}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
+    // Orca's --repo takes the repository, not a worktree path: its id is on the parent's own record.
+    const parent = await this.runCli<{ worktree?: { repoId?: string } }>(["worktree", "show", "--worktree", `path:${input.parentPath}`]);
+    const repoId = parent?.worktree?.repoId;
+    if (!repoId) throw new Error(`Orca does not know the worktree at ${input.parentPath}.`);
+    const args = ["worktree", "create", "--repo", `id:${repoId}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
     if (typeof input.issue === "string") args.push("--reference", input.issue);
     else if (input.issue !== undefined) args.push("--issue", String(input.issue));
     args.push("--setup", "inherit");

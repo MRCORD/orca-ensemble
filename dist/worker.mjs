@@ -596,7 +596,10 @@ var OrcaAdapter = class _OrcaAdapter {
    * the project's `origin`.
    */
   async createChildWorktree(input) {
-    const args = ["worktree", "create", "--repo", `path:${input.parentPath}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
+    const parent = await this.runCli(["worktree", "show", "--worktree", `path:${input.parentPath}`]);
+    const repoId = parent?.worktree?.repoId;
+    if (!repoId) throw new Error(`Orca does not know the worktree at ${input.parentPath}.`);
+    const args = ["worktree", "create", "--repo", `id:${repoId}`, "--name", input.name, "--parent-worktree", `path:${input.parentPath}`, "--base-branch", input.base];
     if (typeof input.issue === "string") args.push("--reference", input.issue);
     else if (input.issue !== void 0) args.push("--issue", String(input.issue));
     args.push("--setup", "inherit");

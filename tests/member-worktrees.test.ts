@@ -33,12 +33,17 @@ class FakeOrca extends OrcaAdapter {
   failCreate: string | null = null;
   /** `worktree create` answers without a branch. */
   omitBranch = false;
+  /** The repository Orca reports for the lead's worktree; null when Orca doesn't know that worktree. */
+  repoId: string | null = "repo-7";
   private nextTerminal = 1;
   constructor() {
     super(worker);
   }
   override async runCli<T>(args: string[]): Promise<T> {
     this.calls.push(args);
+    if (args[0] === "worktree" && args[1] === "show") {
+      return { worktree: this.repoId ? { repoId: this.repoId, path: args[args.indexOf("--worktree") + 1]!.replace(/^path:/, "") } : undefined } as T;
+    }
     if (args[0] === "worktree" && args[1] === "create") {
       if (this.failCreate) throw new Error(this.failCreate);
       const name = args[args.indexOf("--name") + 1]!;
@@ -131,7 +136,8 @@ describe("a task in its own worktree", () => {
   it("creates a child worktree of the lead's checkout from the named base, with the issue as a reference, then launches the member there", async () => {
     const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", issue: ISSUE_URL, task: "Add the token endpoint" }]);
     expect(reply.isError).toBe(false);
-    expect(fake.creates()).toEqual([["worktree", "create", "--repo", `path:${LEAD_PATH}`, "--name", "auth-token", "--parent-worktree", `path:${LEAD_PATH}`, "--base-branch", "fork/main", "--reference", ISSUE_URL, "--setup", "inherit"]]);
+    expect(fake.creates()).toEqual([["worktree", "create", "--repo", "id:repo-7", "--name", "auth-token", "--parent-worktree", `path:${LEAD_PATH}`, "--base-branch", "fork/main", "--reference", ISSUE_URL, "--setup", "inherit"]]);
+    expect(fake.calls[0]).toEqual(["worktree", "show", "--worktree", `path:${LEAD_PATH}`]);
     expect(fake.creates()[0]).not.toContain("--agent");
     expect(fake.launched.map((entry) => entry.path)).toEqual(["/worktrees/auth-token"]);
     // The packet starts with where the member works and what it does with its commits.
@@ -286,7 +292,7 @@ describe("a task in its own worktree", () => {
     expect(line).toContain("/worktrees/auth-token");
     expect(line).toContain("kept");
     // Nothing removes it, and the other task still started.
-    expect(fake.calls.some((args) => args[0] === "worktree" && args[1] !== "create")).toBe(false);
+    expect(fake.calls.some((args) => args[0] === "worktree" && args[1] !== "create" && args[1] !== "show")).toBe(false);
     expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
   });
 
@@ -297,6 +303,16 @@ describe("a task in its own worktree", () => {
     const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
     expect(line).toContain("base branch not found");
     expect(line).not.toContain("kept");
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
+  });
+
+  it("refuses the task when Orca does not know the lead's worktree, creating nothing", async () => {
+    fake.repoId = null;
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "One" }, { role: "web", task: "Two" }]);
+    const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
+    expect(line).toContain(`Orca does not know the worktree at ${LEAD_PATH}.`);
+    expect(line).not.toContain("kept");
+    expect(fake.creates()).toEqual([]);
     expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
   });
 
