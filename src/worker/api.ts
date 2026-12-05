@@ -368,10 +368,11 @@ export function createApi(deps: ApiDeps) {
   async function resolveTeam(choice: StartInput["team"], defaultTeam: string, worktree?: string): Promise<{ team: Team; source: TeamSource }> {
     if (choice.kind === "file" || choice.kind === "named") {
       const roots = worktree && worktree !== choice.root ? [choice.root, worktree] : [choice.root];
-      const lists = await Promise.all(roots.map((root) => teamFiles(root)));
-      const fromFile = (entry: Awaited<ReturnType<typeof teamFiles>>[number]) => {
+      // Each file keeps the folder it was found in: the session re-reads it from there, not from its own worktree.
+      const lists = await Promise.all(roots.map(async (root) => (await teamFiles(root)).map((entry) => ({ ...entry, root }))));
+      const fromFile = (entry: (typeof lists)[number][number]) => {
         if (!entry.team) throw new Error(`The team file ${entry.file} has problems: ${entry.errors.join("; ")}`);
-        return { team: entry.team, source: { kind: "file", file: entry.file } as TeamSource };
+        return { team: entry.team, source: { kind: "file", file: entry.file, root: entry.root } as TeamSource };
       };
       const named = (name: string) => {
         const key = name.toLowerCase();

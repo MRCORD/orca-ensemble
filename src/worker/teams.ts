@@ -87,11 +87,14 @@ export function updatePresets<T>(orca: OrcaWorker, change: (list: Preset[]) => {
   return next;
 }
 
-/** A lead's team: its file read again (so edits apply), its preset, else the copy taken when it started. */
+/**
+ * A lead's team: its file read again (so edits apply) from the folder it was found in at start, else from the
+ * session's folder; its preset; else the copy taken when it started.
+ */
 export async function teamOfLead(orca: OrcaWorker, lead: LeadSession): Promise<{ team: Team; source: string }> {
   const source: TeamSource = lead.source;
   if (source.kind === "file") {
-    const parsed = parseTeam(await readFile(join(lead.path, source.file), "utf8").catch(() => ""));
+    const parsed = parseTeam(await readFile(join(source.root ?? lead.path, source.file), "utf8").catch(() => ""));
     if (parsed.ok) return { team: parsed.team, source: source.file };
     return { team: lead.team, source: `${source.file} (unreadable now; using the copy taken when the session started)` };
   }

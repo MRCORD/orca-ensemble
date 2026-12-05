@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { LaunchRefused, type OrcaAdapter } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
-import { Store } from "../src/worker/store";
+import { Store, type LeadSession } from "../src/worker/store";
+import { teamOfLead } from "../src/worker/teams";
 import { blankTeam, TEAMS_DIR, type Team } from "../src/shared/team";
 
 // A start with a new worktree finds a team file the project's checkout has not pulled in the new worktree
@@ -145,5 +146,43 @@ describe("starting a team in a new worktree", () => {
     expect(launches[0]!.prompt).not.toMatch(/^\[ensemble:/);
     expect(launches[1]!.prompt).toMatch(/^\[ensemble:[^\]]+\]\n/);
     expect(calls).toEqual(["create story-lint"]);
+  });
+});
+
+// The session re-reads its team file from the folder it was found in at start, not from its own worktree (#29).
+describe("a new worktree's session reading its team again", () => {
+  const orca = { storage: { get: async () => [] } } as never;
+  const later = async (store: Store) => teamOfLead(orca, store.lead("term_lead")!);
+
+  it("keeps the checkout's copy it started on, edits to it included, when the worktree has another", async () => {
+    teamFile(worktree, "console", { goal: "the committed copy" });
+    teamFile(checkout, "console", { goal: "the edited copy" });
+    const { api: started, store } = api();
+    await started.start(named("console"));
+    expect((await later(store)).team.goal).toBe("the edited copy");
+    teamFile(checkout, "console", { goal: "edited again" });
+    expect(await later(store)).toEqual({ team: expect.objectContaining({ goal: "edited again" }), source: `${TEAMS_DIR}/console.team.json` });
+  });
+
+  it("reads a team file found only in the new worktree from the worktree", async () => {
+    teamFile(worktree, "console");
+    const { api: started, store } = api();
+    await started.start(named("console"));
+    teamFile(worktree, "console", { goal: "edited in the worktree" });
+    expect((await later(store)).team.goal).toBe("edited in the worktree");
+  });
+
+  it("reads a team file only the checkout has from the checkout, not as unreadable", async () => {
+    teamFile(checkout, "draft");
+    const { api: started, store } = api();
+    await started.start(named("draft"));
+    teamFile(checkout, "draft", { goal: "the draft, edited" });
+    expect(await later(store)).toEqual({ team: expect.objectContaining({ goal: "the draft, edited" }), source: `${TEAMS_DIR}/draft.team.json` });
+  });
+
+  it("reads a session recorded without the folder from its own folder, as before", async () => {
+    teamFile(worktree, "console", { goal: "the worktree's copy" });
+    const lead = { path: worktree, source: { kind: "file", file: `${TEAMS_DIR}/console.team.json` }, team: blankTeam("console") } as unknown as LeadSession;
+    expect((await teamOfLead(orca, lead)).team.goal).toBe("the worktree's copy");
   });
 });
