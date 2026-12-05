@@ -367,8 +367,8 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const language = text(flags.language);
       if (language && !isPromptLanguage(language)) return fail("--language takes zh or en.");
       // The team: a preset (--preset), a team file of the project (by name or path), a preset by name, the project's
-      // only team, or the "Default team" setting. A new worktree looks for the team file in itself first, so the
-      // worker resolves it there: the project's checkout may not have pulled a team file merged on the remote.
+      // only team, or the "Default team" setting. For a new worktree the worker resolves it once the worktree exists,
+      // so a team file merged on the remote but not pulled into the project's checkout is found in the worktree.
       const presetWanted = text(flags.preset);
       if (flags.preset !== undefined && !presetWanted) return fail("--preset takes a preset's name or id (`orca-ensemble presets` lists them).");
       if (presetWanted && flags.team !== undefined) return fail("Give --team or --preset, not both.");

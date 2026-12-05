@@ -276,16 +276,16 @@ export function createApi(deps: ApiDeps) {
    * Starts the lead in a terminal or a chat, as its team says; a chat Orca refuses here falls back to a terminal. Orca's
    * launch takes the model; where it refuses one for an agent, the terminal launch's hook adds the CLI's own flags.
    */
-  async function startLead(input: { path: string; team: Team; prompt: string }): Promise<{ terminalId: string; surface: Surface }> {
+  async function startLead(input: { path: string; team: Team; prompts: { chat: string; terminal: string } }): Promise<{ terminalId: string; surface: Surface }> {
     const lead = input.team.lead;
     const wanted = surfaceOf(lead);
     const model = lead.model && lead.agent === "pi" ? await resolveModel(lead.model) : lead.model;
-    const prompt = input.prompt;
     try {
-      return await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: wanted });
+      return await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt: wanted === "chat" ? input.prompts.chat : input.prompts.terminal, focus: true, surface: wanted });
     } catch (error) {
       if (!(error instanceof LaunchRefused) || wanted !== "chat") throw error;
-      return adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt, focus: true, surface: "terminal" });
+      // The terminal's prompt carries the launch marker, which gives the lead its system prompt.
+      return adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, prompt: input.prompts.terminal, focus: true, surface: "terminal" });
     }
   }
 
@@ -300,15 +300,18 @@ export function createApi(deps: ApiDeps) {
     notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : (input.workspacePath ?? input.projectPath));
     const settings = await deps.settings();
     if (input.newWorkspace && input.projectPath) {
-      // The worktree first, so the team comes from the code the session works on: a team file merged on the remote
-      // but not pulled into the project's checkout is in it. A team found nowhere removes the worktree again.
+      // A team file the project's checkout has wins, as the panel shows and edits it; one only the new worktree has
+      // (merged on the remote, not pulled yet) is found there. A team found nowhere, or a lead that fails to start,
+      // removes the worktree again.
       const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch });
-      const picked = await resolveTeam(input.team, settings.defaultTeam, made.path).catch(async (error: unknown) => {
+      try {
+        const picked = await resolveTeam(input.team, settings.defaultTeam, made.path);
+        return await launchLead(input, settings, picked, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath) });
+      } catch (error) {
         const left = await adapter.discardWorkspace(made.workspaceId).then(() => null, (failure: unknown) => failure);
         if (!left) throw error;
         throw new Error(`${error instanceof Error ? error.message : String(error)} The new worktree at ${made.path} could not be removed: ${left instanceof Error ? left.message : String(left)}`);
-      });
-      return launchLead(input, settings, picked, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath) });
+      }
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
@@ -327,10 +330,10 @@ export function createApi(deps: ApiDeps) {
     const sourceLabel = source.kind === "file" ? source.file : source.kind === "preset" ? `the preset "${teamTitle(team)}"` : "the team chosen at start";
     const prompt = P.leadStartPrompt(team, sourceLabel, input.request);
     const systemPrompt = P.orchestratorPrompt(team, sourceLabel);
-    const marked = surfaceOf(team.lead) === "chat" ? `${P.chatNote(adapter.teamBin)}\n\n${prompt}` : `[ensemble:${launchId}]\n${prompt}`;
+    const prompts = { chat: `${P.chatNote(adapter.teamBin)}\n\n${prompt}`, terminal: `[ensemble:${launchId}]\n${prompt}` };
     const base = { projectId: null, projectName: "", source, team, language, mode: override, locked: null, roles: [], brief: null };
     await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: where.path }, createdAt: new Date().toISOString() });
-    const { terminalId } = await startLead({ path: where.path, team, prompt: marked });
+    const { terminalId } = await startLead({ path: where.path, team, prompts });
     await store.updateIndex((index) => {
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? where.workspaceId, path: where.path, projectName: where.projectName } as LeadSession;
@@ -355,12 +358,13 @@ export function createApi(deps: ApiDeps) {
   }
 
   /**
-   * The team a start or an adoption names. In a new worktree (`worktree`), a team file is looked up there first, then
-   * in the project's checkout, which may hold one not committed yet.
+   * The team a start or an adoption names. In a new worktree (`worktree`), a team file is looked up in the project's
+   * checkout first, as before (the panel shows and edits that copy), then in the worktree, which has one merged on the
+   * remote that the checkout has not pulled.
    */
   async function resolveTeam(choice: StartInput["team"], defaultTeam: string, worktree?: string): Promise<{ team: Team; source: TeamSource }> {
     if (choice.kind === "file" || choice.kind === "named") {
-      const roots = worktree && worktree !== choice.root ? [worktree, choice.root] : [choice.root];
+      const roots = worktree && worktree !== choice.root ? [choice.root, worktree] : [choice.root];
       const lists = await Promise.all(roots.map((root) => teamFiles(root)));
       const fromFile = (entry: Awaited<ReturnType<typeof teamFiles>>[number]) => {
         if (!entry.team) throw new Error(`The team file ${entry.file} has problems: ${entry.errors.join("; ")}`);
@@ -385,11 +389,13 @@ export function createApi(deps: ApiDeps) {
       const found = wanted ? named(wanted) : undefined;
       if (found) return fromFile(found);
       if (choice.presetId) return resolveTeam({ kind: "preset", presetId: choice.presetId }, defaultTeam);
-      const titles = [...new Map(lists.flat().map((entry) => [entry.file, entry.title])).values()].join(", ") || "none";
+      const titlesOf = (list: { file: string; title: string }[]) => list.map((entry) => entry.title).join(", ") || "none";
+      const seen = new Set<string>();
+      const all = lists.flat().filter((entry) => !seen.has(entry.file) && seen.add(entry.file));
       const presets = (await readPresets(orca)).map((entry) => teamTitle(entry.team)).join(", ") || "none";
       const project = baseName(choice.root);
-      if (wanted) throw new Error(`No team or preset "${wanted}" for ${project}. Teams: ${titles}; presets: ${presets}.`);
-      throw new Error(`${project} has ${here.length ? `${here.length} teams` : "no team file"}: name one with --team (${titles}) or a preset with --preset (${presets}).`);
+      if (wanted) throw new Error(`No team or preset "${wanted}" for ${project}. Teams: ${titlesOf(all)}; presets: ${presets}.`);
+      throw new Error(`${project} has ${here.length ? `${here.length} teams` : "no team file"}: name one with --team (${titlesOf(here)}) or a preset with --preset (${presets}).`);
     }
     if (choice.kind === "preset") {
       const preset = (await readPresets(orca)).find((entry) => entry.id === choice.presetId);
