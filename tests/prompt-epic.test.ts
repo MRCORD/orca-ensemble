@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createRun } from "../src/shared/collab";
-import type { TeamMode } from "../src/shared/modes";
+import { LEAD_TOOLS, TEAM_BIN, type TeamMode } from "../src/shared/modes";
 import * as en from "../src/shared/prompt";
 import * as zh from "../src/shared/prompt-zh";
 import { checkTeam, type Team } from "../src/shared/team";
@@ -24,6 +24,18 @@ describe("the lead's epic flow", () => {
     const zhFlow = chinese.slice(chinese.indexOf(FLOW.zh), chinese.indexOf("## 团队模式"));
     expect(zhFlow).toMatch(/\n1\. [\s\S]*\n2\. [\s\S]*\n3\. [\s\S]*\n4\. [\s\S]*\n5\. /);
     for (const needle of ["`worktree`", "`base`", "`origin/main`", "`issue`", "**URL**", "`paths`", "gh pr checks <pr> --watch", "Validate & Test", "Closes #<issue>", "code-reviewer", "silent-failure-hunter", "agent-team release"]) expect(zhFlow, needle).toContain(needle);
+  });
+
+  it("names only commands the lead has", () => {
+    const named = (text: string, from: string, to: string) => [...text.slice(text.indexOf(from), text.indexOf(to)).matchAll(new RegExp(`${TEAM_BIN} [a-z-]+`, "g"))].map((match) => match[0]);
+    const team = teamIn("delegation");
+    const english = en.orchestratorPrompt(team, "web");
+    const chinese = zh.orchestratorPrompt(team, "web");
+    for (const commands of [named(english, FLOW.en, "## Team mode"), named(chinese, FLOW.zh, "## 团队模式")]) {
+      expect(commands).toContain(LEAD_TOOLS.delegate);
+      expect(commands).toContain(LEAD_TOOLS.release);
+      for (const command of commands) expect(Object.values<string>(LEAD_TOOLS), command).toContain(command);
+    }
   });
 
   it.each(["team", "none"] as const)("is not in the %s mode instructions", (mode) => {
