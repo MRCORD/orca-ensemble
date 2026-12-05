@@ -62,7 +62,7 @@ export interface MemberSession {
   /** The Orca task its dispatch is for: its `worker_done` names it. */
   orcaTaskId?: string;
   /** The child worktree the member was started in for one task; set only when the task asked for one. */
-  worktree?: { id: string; path: string; name: string; branch: string; base: string; issue?: string | number };
+  worktree?: { id: string; path: string; name: string; branch: string; base: string; issue?: string | number; /** The files or folders its task claimed: the task's `paths`, else the role's folders. */ paths?: string[] };
   /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
   agentSessionId?: string;
   title: string;

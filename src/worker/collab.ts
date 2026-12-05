@@ -5,7 +5,7 @@ import * as z from "zod";
 import {
   addBatch, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
   DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
-  MAX_ROUNDS, MAX_TEAM_SIZE, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
+  MAX_ROUNDS, MAX_TEAM_SIZE, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, normalizePath, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
   retireMember, retireRole, reviewPlan, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
@@ -1028,6 +1028,37 @@ function overlappingRoles(specs: readonly MemberSpec[]): [string, string][] {
   return pairs;
 }
 
+/** What a member in its own worktree expects to change: a label that names it, and its claimed files or folders. */
+interface PathClaim { label: string; paths: readonly string[] }
+
+/** `role (worktree)`: names a member before its title exists, and tells two members of one role apart. */
+const claimLabel = (role: string, worktree: string): string => `${role} (${worktree})`;
+
+/**
+ * Pairs of worktree members whose claims overlap, with the overlapping paths: the new tasks among themselves, and each
+ * with the live members of earlier calls. Members without a claim overlap nothing; the more specific path of two
+ * overlapping claims is the one named.
+ */
+function overlappingClaims(fresh: readonly PathClaim[], live: readonly PathClaim[]): { a: string; b: string; paths: string[] }[] {
+  const pairs: { a: string; b: string; paths: string[] }[] = [];
+  const compare = (a: PathClaim, b: PathClaim) => {
+    const paths = new Set<string>();
+    for (const x of a.paths) {
+      for (const y of b.paths) {
+        if (!pathsOverlap(x, y)) continue;
+        const [left, right] = [normalizePath(x), normalizePath(y)];
+        paths.add((left.length >= right.length ? left : right) || ".");
+      }
+    }
+    if (paths.size) pairs.push({ a: a.label, b: b.label, paths: [...paths] });
+  };
+  for (let i = 0; i < fresh.length; i += 1) {
+    for (let j = i + 1; j < fresh.length; j += 1) compare(fresh[i]!, fresh[j]!);
+    for (const other of live) compare(other, fresh[i]!);
+  }
+  return pairs;
+}
+
 /**
  * The team tools in one language: descriptions, parameter notes and every result an agent reads. An agent gets the set
  * of its language (its LANGUAGE_LABEL), so a Chinese team works and replies in Chinese.
@@ -1297,6 +1328,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         task: z.string().min(1).describe(tr("A self-contained task: context, files, acceptance criteria and what to report back", "独立完整的任务：背景、文件、验收标准，以及要汇报什么")),
         worktree: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/).optional().describe(tr("Name of a new child worktree for this task (lowercase letters, digits and hyphens): its member works there on its own branch, commits on it, and does not push. The task always gets a new member, never one the role already has. Requires base.", "为这个任务新建的子工作树的名字（小写字母、数字和连字符）：它的成员在自己的分支上工作并提交，不推送。这个任务总是由新成员完成，不会沿用角色已有的成员。需要同时填 base。")),
         base: z.string().min(1).optional().describe(tr("With worktree (required): the remote branch the PR will merge into, such as origin/main, or fork/main in a fork. There is no default: Orca's own default can be another repository's branch.", "与 worktree 一起使用（必填）：PR 要合并进的远程分支，例如 origin/main；在 fork 中是 fork/main。没有默认值：Orca 自己的默认值可能是另一个仓库的分支。")),
+        paths: z.array(z.string().trim().min(1)).max(32).optional().describe(tr("With worktree: the files or folders this task expects to change, relative to the repo root. The plugin warns you when they overlap another worktree task of this call or a member still working, so merge conflicts show up before the work starts. Without it the role's folders are used.", "与 worktree 一起使用：这个任务预计会改动的文件或文件夹，相对于仓库根目录。如果它们与本次调用中的其他工作树任务、或仍在工作的成员重叠，插件会提醒你，让合并冲突在开工前就能看到。不填则使用角色的文件夹。")),
         issue: z.union([z.string().url(), z.number().int().positive()]).optional().describe(tr("With worktree: the GitHub issue this task delivers, as its URL (preferred: it names its repository) or its number (Orca resolves it against the project's origin).", "与 worktree 一起使用：这个任务要完成的 GitHub issue，填它的 URL（推荐：URL 会指明所属仓库）或编号（Orca 会按项目的 origin 解析）。")),
       })).min(1).max(8),
       title: z.string().optional().describe(tr("A short title for the user's request", "用户需求的简短标题")),
@@ -1310,13 +1342,14 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const misplaced = tasks.flatMap((entry, index) => {
         const at = `${tr("Task", "任务")} ${index + 1} (${entry.role})`;
         if (!entry.worktree && (entry.base !== undefined || entry.issue !== undefined)) return [tr(`${at}: base and issue go with a worktree; give it a worktree name, or drop them.`, `${at}：base 和 issue 要和 worktree 一起使用；请填 worktree 名，或去掉它们。`)];
+        if (!entry.worktree && entry.paths !== undefined) return [tr(`${at}: paths go with a worktree; give it a worktree name, or drop them.`, `${at}：paths 要和 worktree 一起使用；请填 worktree 名，或去掉它。`)];
         if (entry.worktree && entry.base === undefined) return [tr(`${at}: a worktree needs base, the branch its PR merges into (such as origin/main, or fork/main in a fork). Ask the user if you don't know it.`, `${at}：worktree 需要 base，即它的 PR 要合并进的分支（例如 origin/main；在 fork 中是 fork/main）。不确定就问用户。`)];
         return [];
       });
       if (misplaced.length) return fail(misplaced.join("\n"));
       // A task with a worktree is one member of its own; the other tasks of a role go to that role as one task, so its
       // member works through them in order.
-      type Unit = { spec: MemberSpec; tasks: string[]; worktree?: { name: string; base: string; issue?: string | number } };
+      type Unit = { spec: MemberSpec; tasks: string[]; worktree?: { name: string; base: string; issue?: string | number; paths?: string[] } };
       const units: Unit[] = [];
       const byRole = new Map<string, Unit>();
       const refused: string[] = [];
@@ -1336,7 +1369,9 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
             continue;
           }
           names.add(name);
-          units.push({ spec, tasks: [entry.task.trim()], worktree: { name, base: entry.base!, ...(entry.issue !== undefined ? { issue: entry.issue } : {}) } });
+          // What the task claims: its own paths, else the role's folders.
+          const claimed = [...new Set(entry.paths?.length ? entry.paths : spec.folders)];
+          units.push({ spec, tasks: [entry.task.trim()], worktree: { name, base: entry.base!, ...(entry.issue !== undefined ? { issue: entry.issue } : {}), ...(claimed.length ? { paths: claimed } : {}) } });
           continue;
         }
         const group = byRole.get(key(spec.name));
@@ -1359,6 +1394,11 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         const busy = [...byRole.values()].filter((group) => run!.members.some((member) => key(member.role) === key(group.spec.name) && !store.member(member.agentId)?.worktree && (member.state === "working" || member.state === "attention")));
         if (busy.length) return fail(tr(`${busy.map((group) => group.spec.name).join(", ")} still work on run ${run.id}: end your turn until they report (the plugin tells you), or use ${L.send} to change their task.`, `${busy.map((group) => group.spec.name).join(", ")} 还在运行 ${run.id} 中工作：先结束你的回合等它们汇报（插件会通知你），或用 ${L.send} 修改它们的任务。`));
       }
+      // The claims of worktree members still working from earlier calls, read before this batch restarts the run.
+      const liveClaims: PathClaim[] = (run?.members ?? []).flatMap((member) => {
+        const tree = member.state === "working" || member.state === "attention" ? store.member(member.agentId)?.worktree : undefined;
+        return tree?.paths?.length ? [{ label: claimLabel(member.role, tree.name), paths: tree.paths }] : [];
+      });
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await lockIfAuto(ctx, agent.id, "delegation");
       if (run) {
@@ -1369,8 +1409,18 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       }
       const overlaps = overlappingRoles([...byRole.values()].map((group) => group.spec));
       const warnings = overlaps.map(([a, b]) => tr(`${a} and ${b} may edit the same files at the same time; make sure their tasks touch different files.`, `${a} 和 ${b} 可能同时改同一批文件，请确保它们的任务涉及不同文件。`));
+      // Worktree tasks share no checkout, so their claims are compared instead: with each other and with the worktree
+      // members of earlier calls that are still working.
+      const worktreeUnits = units.filter((unit) => unit.worktree);
+      const claimOverlaps = overlappingClaims(
+        worktreeUnits.map((unit) => ({ label: claimLabel(unit.spec.name, unit.worktree!.name), paths: unit.worktree!.paths ?? [] })),
+        liveClaims,
+      );
+      const claimLines = claimOverlaps.map(({ a, b, paths }) => `${a} ↔ ${b}: ${paths.join(", ")}`);
+      const unclaimed = worktreeUnits.filter((unit) => !unit.worktree!.paths).map((unit) => `${claimLabel(unit.spec.name, unit.worktree!.name)}: ${tr("no paths claimed: overlap can't be checked", "未声明路径：无法检查重叠")}`);
+      warnings.push(...claimLines.map((line) => tr(`${line}: these worktree tasks may change the same files; they will conflict when merged.`, `${line}：这些工作树任务可能改同一批文件，合并时会冲突。`)), ...unclaimed);
       // The split is recorded before the packets go out, so the dashboard shows it first.
-      run = await store.mutate(run.id, (current) => addBatch(current, { title: title?.trim() || excerpt(tasks[0]!.task, 60), reason: reason?.trim() ?? "", warnings: overlaps.map(([a, b]) => `${a} ↔ ${b}`), followUp: false }, now()));
+      run = await store.mutate(run.id, (current) => addBatch(current, { title: title?.trim() || excerpt(tasks[0]!.task, 60), reason: reason?.trim() ?? "", warnings: [...overlaps.map(([a, b]) => `${a} ↔ ${b}`), ...claimLines, ...unclaimed], followUp: false }, now()));
       const lines: string[] = [...refused];
       for (const { spec, tasks: parts, worktree } of units) {
         const task = parts.length === 1 ? parts[0]! : parts.map((part, index) => `### ${tr("Part", "第")} ${index + 1}${zh ? " 部分" : ""}\n${part}`).join("\n\n");
@@ -1378,7 +1428,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         try {
           if (worktree) {
             const created = await orca().createChildWorktree({ parentPath: ctx.lead.path, name: worktree.name, base: worktree.base, issue: worktree.issue });
-            made = { ...created, name: worktree.name, base: worktree.base, ...(worktree.issue !== undefined ? { issue: worktree.issue } : {}) };
+            made = { ...created, name: worktree.name, base: worktree.base, ...(worktree.issue !== undefined ? { issue: worktree.issue } : {}), ...(worktree.paths ? { paths: worktree.paths } : {}) };
           }
           const header = [made ? P.worktreeHeader(made) : "", headerFor(spec, lang)].filter(Boolean).join("\n\n");
           const started = await dispatch(ctx, agent.id, spec, P.delegationTaskPrompt(run, header ? `${header}\n\n${task}` : task), lang, made);
