@@ -63,7 +63,7 @@ export interface MemberWorktreeView {
   name: string;
   branch: string;
   path: string;
-  /** Its folder no longer exists: Orca removed it after the member started. */
+  /** The lead released the worktree after its work was merged; the folder may still be on disk. */
   removed: boolean;
   /** The task's issue: its number, and the link when the task gave a URL. */
   issue: { number: number | null; url: string | null } | null;

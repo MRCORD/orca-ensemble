@@ -478,15 +478,8 @@ describe("the lead view's members show their worktree", () => {
     expect((await viewOf("plain")).worktree).toBeNull();
   });
 
-  it("marks a worktree whose folder Orca removed as removed", async () => {
-    const gone = mkdtempSync(join(tmpdir(), "omw-gone-"));
-    rmSync(gone, { recursive: true });
-    await member("m4", { id: "wt4", path: gone, name: "api-4", branch: "b4", base: "main" });
-    expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: gone, removed: true, issue: null });
+  it("marks a worktree the lead released as removed, even though its folder is still there", async () => {
+    await member("m4", { id: "wt4", path: tmpdir(), name: "api-4", branch: "b4", base: "main", removedAt: new Date().toISOString() });
+    expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: tmpdir(), removed: true, issue: null });
   });
-
-  it("does not call a WSL worktree removed while its distro may be stopped", async () => {
-    await member("wsl", { id: "wt5", path: "\\\\wsl.localhost\\Ubuntu\\home\\u\\api-5", name: "api-5", branch: "b5", base: "main" });
-    expect((await viewOf("wsl")).worktree!.removed).toBe(false);
-  });
-});
+ });

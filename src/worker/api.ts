@@ -117,9 +117,9 @@ function issueView(issue: string | number): { number: number | null; url: string
   return { number: trailing ? Number(trailing[1]) : null, url: text };
 }
 
-/** A member's worktree for the panel: `removed` once its folder is gone. A WSL path is never called removed: its distro may be stopped, so the folder cannot be checked. */
+/** A member's worktree for the panel: `removed` once the lead released it (`removedAt`). */
 function memberWorktreeView(worktree: NonNullable<MemberSession["worktree"]>): MemberWorktreeView {
-  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: !isWslPath(worktree.path) && !existsSync(worktree.path), issue: worktree.issue === undefined ? null : issueView(worktree.issue) };
+  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: worktree.removedAt !== undefined, issue: worktree.issue === undefined ? null : issueView(worktree.issue) };
 }
 
 async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession): Promise<LeadView> {
