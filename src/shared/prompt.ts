@@ -77,7 +77,7 @@ function delegationRules(team: Team): string[] {
     `1. Split the request into parts and give each part to the role that owns it, by its folders and notes. ${noFit}`,
     `2. Run \`${T.delegate}\` once with all the parts. A member sees only its own task, not the user's request or the other members, so make each task self-contained: context, files, acceptance criteria and what to report back.`,
     "3. Give parts that touch the same files to one role, or delegate the second after the first has finished.",
-    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again.`,
+    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again. Orca may also notify you of a member's result through its orchestration mail (\`orca orchestration check\`, "Update from worker"): it is the same report, so read results with \`${T.wait}\` and don't act on the notice a second time.`,
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary.",
   ];
 }
@@ -90,7 +90,7 @@ function epicFlowRules(): string[] {
     "1. Write the spec, then open an epic and one sub-issue per deliverable with `gh` (link each sub-issue to the epic, and write its dependencies in the sub-issue). The plugin does not open issues.",
     "2. Plan waves: a wave is the sub-issues whose dependencies are merged and whose paths don't overlap, at most 4 sub-issues per wave.",
     `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
-    "4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo's required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is \"Validate & Test\"), and merge.",
+    "4. When a member reports: review its branch, every commit since `base` (`git log <base>..<branch>`), not only the commits its report names, with the code-reviewer and silent-failure-hunter agents, and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo's required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is \"Validate & Test\"), and merge.",
     `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`,
     `6. When the last wave is merged and its worktrees released: close the epic (no PR names it, so GitHub won't), tell the user what each step did, and close the run with \`${T.close}\`.`,
   ];
@@ -192,7 +192,8 @@ export function worktreeHeader(worktree: { path: string; branch: string; issue?:
     "Work only in this worktree.",
     "Run only the checks for the files you changed (the typecheck of the package, the tests of the changed files); never the whole suite.",
     "The lead pushes and opens the PR after review.",
-    "When you finish, report the branch, your commits, the checks you ran and their results, and anything you did not do.",
+    "Commit all your work before you report, then report the branch, your commits, the checks you ran and their results, and anything you did not do.",
+    "After reporting, change the branch only for work the lead sends you, and report again with the new commits when it is done.",
   ].filter(Boolean).join("\n");
 }
 

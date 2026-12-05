@@ -49,15 +49,32 @@ describe("the lead's epic flow", () => {
       expect(text).not.toContain("gh pr checks");
     }
   });
+
+  it("reviews every commit of a member's branch, not only those its report names", () => {
+    const english = en.orchestratorPrompt(teamIn("delegation"), "web");
+    const chinese = zh.orchestratorPrompt(teamIn("delegation"), "web");
+    expect(english.slice(english.indexOf(FLOW.en), english.indexOf("## Team mode"))).toContain("`git log <base>..<branch>`");
+    expect(chinese.slice(chinese.indexOf(FLOW.zh), chinese.indexOf("## 团队模式"))).toContain("`git log <base>..<branch>`");
+  });
+});
+
+describe("the lead's delegation rules", () => {
+  it.each(["delegation", "auto"] as const)("say Orca's orchestration mail is the same report as the plugin's, in %s mode", (mode) => {
+    for (const text of [en.orchestratorPrompt(teamIn(mode), "web"), zh.orchestratorPrompt(teamIn(mode), "web")]) {
+      const rules = text.slice(text.indexOf("## Delegation mode") >= 0 ? text.indexOf("## Delegation mode") : text.indexOf("## 委派模式"));
+      expect(rules).toContain("orca orchestration check");
+      expect(rules).toContain(LEAD_TOOLS.wait);
+    }
+  });
 });
 
 describe("the member rules of a worktree task", () => {
   it("come with the worktree header, in both languages", () => {
     const english = en.worktreeHeader(WORKTREE);
     expect(english).toContain("Your worktree: `/work/auth-token`");
-    for (const rule of ["Commit on this branch; don't push and don't open a PR.", "Work only in this worktree.", "Run only the checks for the files you changed", "never the whole suite", "The lead pushes and opens the PR after review.", "When you finish, report the branch, your commits, the checks you ran and their results, and anything you did not do."]) expect(english, rule).toContain(rule);
+    for (const rule of ["Commit on this branch; don't push and don't open a PR.", "Work only in this worktree.", "Run only the checks for the files you changed", "never the whole suite", "The lead pushes and opens the PR after review.", "Commit all your work before you report, then report the branch, your commits, the checks you ran and their results, and anything you did not do.", "report again with the new commits"]) expect(english, rule).toContain(rule);
     const chinese = zh.worktreeHeader(WORKTREE);
-    for (const rule of ["在这个分支上提交；不要推送，也不要创建 PR。", "只在这个工作树里工作。", "只运行与你改动的文件相关的检查", "绝不运行整个测试套件", "审查之后由协调器推送并创建 PR。", "完成后汇报分支、你的提交、运行过的检查及其结果，以及没有做完的事"]) expect(chinese, rule).toContain(rule);
+    for (const rule of ["在这个分支上提交；不要推送，也不要创建 PR。", "只在这个工作树里工作。", "只运行与你改动的文件相关的检查", "绝不运行整个测试套件", "审查之后由协调器推送并创建 PR。", "汇报前先提交全部工作", "带上新的提交再汇报一次"]) expect(chinese, rule).toContain(rule);
   });
 
   it("are not in what a member without a worktree gets", () => {

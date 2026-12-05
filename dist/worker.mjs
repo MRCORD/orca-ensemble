@@ -7920,7 +7920,7 @@ function delegationRules(team) {
     `1. Split the request into parts and give each part to the role that owns it, by its folders and notes. ${noFit}`,
     `2. Run \`${T.delegate}\` once with all the parts. A member sees only its own task, not the user's request or the other members, so make each task self-contained: context, files, acceptance criteria and what to report back.`,
     "3. Give parts that touch the same files to one role, or delegate the second after the first has finished.",
-    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again.`,
+    `4. End your turn: never sit in a command waiting for members. The plugin messages you when every member has finished, when a member writes to you or needs the user (a permission prompt). Then run \`${T.wait}\`, which returns at once with the results. When a result is incomplete or wrong, follow up with \`${T.send}\` and end your turn again. Orca may also notify you of a member's result through its orchestration mail (\`orca orchestration check\`, "Update from worker"): it is the same report, so read results with \`${T.wait}\` and don't act on the notice a second time.`,
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
@@ -7931,7 +7931,7 @@ function epicFlowRules() {
     "1. Write the spec, then open an epic and one sub-issue per deliverable with `gh` (link each sub-issue to the epic, and write its dependencies in the sub-issue). The plugin does not open issues.",
     "2. Plan waves: a wave is the sub-issues whose dependencies are merged and whose paths don't overlap, at most 4 sub-issues per wave.",
     `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
-    '4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo\'s required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is "Validate & Test"), and merge.',
+    '4. When a member reports: review its branch, every commit since `base` (`git log <base>..<branch>`), not only the commits its report names, with the code-reviewer and silent-failure-hunter agents, and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo\'s required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is "Validate & Test"), and merge.',
     `5. After the merge, release the member's worktree (\`${T.release}\`), then start the next wave.`,
     `6. When the last wave is merged and its worktrees released: close the epic (no PR names it, so GitHub won't), tell the user what each step did, and close the run with \`${T.close}\`.`
   ];
@@ -8021,7 +8021,8 @@ function worktreeHeader(worktree) {
     "Work only in this worktree.",
     "Run only the checks for the files you changed (the typecheck of the package, the tests of the changed files); never the whole suite.",
     "The lead pushes and opens the PR after review.",
-    "When you finish, report the branch, your commits, the checks you ran and their results, and anything you did not do."
+    "Commit all your work before you report, then report the branch, your commits, the checks you ran and their results, and anything you did not do.",
+    "After reporting, change the branch only for work the lead sends you, and report again with the new commits when it is done."
   ].filter(Boolean).join("\n");
 }
 function delegationTaskPrompt(run, task) {
@@ -8264,7 +8265,7 @@ function delegationRules2(team) {
     `1. 把请求拆成若干部分，按角色的文件夹和说明，把每一部分交给负责它的角色。${noFit}`,
     `2. 带上所有部分，只运行一次 \`${T2.delegate}\`。成员只能看到自己的任务，看不到用户的请求和其他成员，所以每个任务都要自成一体：写清背景、文件、验收标准，以及需要汇报什么。`,
     "3. 涉及相同文件的部分交给同一个角色，或者等第一个完成后再委派第二个。",
-    `4. 结束你的回合：不要停在命令里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时运行 \`${T2.wait}\`，它会立即返回结果。结果不完整或有错时，用 \`${T2.send}\` 追问，然后再次结束回合。`,
+    `4. 结束你的回合：不要停在命令里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时运行 \`${T2.wait}\`，它会立即返回结果。结果不完整或有错时，用 \`${T2.send}\` 追问，然后再次结束回合。Orca 也可能通过它的编排邮件（\`orca orchestration check\`，“来自工作者的更新”）通知你某个成员的结果：那是同一份汇报，所以用 \`${T2.wait}\` 读取结果，不要再为这条通知重复处理。`,
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
@@ -8275,7 +8276,7 @@ function epicFlowRules2() {
     "1. 先写规格说明，然后用 `gh` 创建一个 epic，并为每个交付物创建一个子 issue（每个子 issue 都链接到 epic，并在子 issue 里写明它的依赖）。插件不会创建 issue。",
     "2. 规划批次：一批是依赖已经合并、且路径互不重叠的子 issue，每批最多 4 个子 issue。",
     `3. 为每个子 issue 用 \`${T2.delegate}\` 委派一个任务，每个任务都带 \`worktree\`、\`base\`（PR 要合并进的远程分支：\`origin/main\`；在 fork 中是 fork 的远程分支）、\`issue\`（子 issue 的 **URL**）和 \`paths\`（任务要改动的路径）。按候选成员的说明，根据子 issue 的难度挑选候选成员。`,
-    "4. 成员汇报后：用 code-reviewer 和 silent-failure-hunter 智能体审查它的分支，并让成员修复发现的问题。然后推送分支，用 `Closes #<issue>` 创建 PR，等到仓库要求的检查在最新提交上全部通过（用 `gh pr checks <pr> --watch` 查看；在与 fudis 类似的仓库里，关口是“Validate & Test”），再合并。",
+    "4. 成员汇报后：审查它的分支，即自 `base` 以来的每一个提交（`git log <base>..<branch>`），而不只是汇报里提到的提交；用 code-reviewer 和 silent-failure-hunter 智能体审查，并让成员修复发现的问题。然后推送分支，用 `Closes #<issue>` 创建 PR，等到仓库要求的检查在最新提交上全部通过（用 `gh pr checks <pr> --watch` 查看；在与 fudis 类似的仓库里，关口是“Validate & Test”），再合并。",
     `5. 合并之后，释放该成员的工作树（\`${T2.release}\`），然后开始下一波。`,
     `6. 最后一波合并、工作树都释放之后：关闭 epic（没有 PR 引用它，GitHub 不会自动关闭），告诉用户每一步做了什么，然后用 \`${T2.close}\` 结束运行。`
   ];
@@ -8367,7 +8368,8 @@ function worktreeHeader2(worktree) {
     "只在这个工作树里工作。",
     "只运行与你改动的文件相关的检查（所在包的类型检查、改动文件的测试），绝不运行整个测试套件。",
     "审查之后由协调器推送并创建 PR。",
-    "完成后汇报分支、你的提交、运行过的检查及其结果，以及没有做完的事。"
+    "汇报前先提交全部工作，然后汇报分支、你的提交、运行过的检查及其结果，以及没有做完的事。",
+    "汇报之后，只为协调器交给你的工作改动这个分支，做完后带上新的提交再汇报一次。"
   ].filter(Boolean).join("\n");
 }
 function delegationTaskPrompt2(run, task) {
