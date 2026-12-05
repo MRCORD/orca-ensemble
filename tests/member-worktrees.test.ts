@@ -31,6 +31,8 @@ class FakeOrca extends OrcaAdapter {
   failLaunchAt = new Set<string>();
   /** `worktree create` fails with this message. */
   failCreate: string | null = null;
+  /** `worktree create` answers without a branch. */
+  omitBranch = false;
   private nextTerminal = 1;
   constructor() {
     super(worker);
@@ -40,7 +42,7 @@ class FakeOrca extends OrcaAdapter {
     if (args[0] === "worktree" && args[1] === "create") {
       if (this.failCreate) throw new Error(this.failCreate);
       const name = args[args.indexOf("--name") + 1]!;
-      return { worktree: { id: `repo::/repos/${name}`, path: `/worktrees/${name}`, branch: `refs/heads/member/${name}` } } as T;
+      return { worktree: { id: `repo::/repos/${name}`, path: `/worktrees/${name}`, ...(this.omitBranch ? {} : { branch: `refs/heads/member/${name}` }) } } as T;
     }
     return {} as T;
   }
@@ -295,6 +297,14 @@ describe("a task in its own worktree", () => {
     const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
     expect(line).toContain("base branch not found");
     expect(line).not.toContain("kept");
+    expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
+  });
+
+  it("reports a worktree Orca answered without a branch as not started, and launches nothing for it", async () => {
+    fake.omitBranch = true;
+    const reply = await delegate([{ role: "api", worktree: "auth-token", base: "fork/main", task: "One" }, { role: "web", task: "Two" }]);
+    const line = reply.text.split("\n").find((entry) => entry.includes("not started"))!;
+    expect(line).toContain("Orca did not report the new worktree.");
     expect(fake.launched.map((entry) => entry.path)).toEqual([LEAD_PATH]);
   });
 

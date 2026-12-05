@@ -602,10 +602,8 @@ var OrcaAdapter = class _OrcaAdapter {
     args.push("--setup", "inherit");
     const result = await this.runCli(args, 18e4);
     const made = result?.worktree;
-    if (!made?.id || !made.path) throw new Error("Orca did not report the new worktree.");
-    const reported = made.branch?.replace(/^refs\/heads\//, "");
-    const branch = reported || await new Promise((resolve2) => execFile("git", ["-C", made.path, "branch", "--show-current"], (error2, stdout) => resolve2(error2 ? "" : String(stdout).trim())));
-    return { id: made.id, path: made.path, branch };
+    if (!made?.id || !made.path || !made.branch) throw new Error("Orca did not report the new worktree.");
+    return { id: made.id, path: made.path, branch: made.branch.replace(/^refs\/heads\//, "") };
   }
   /** Names an agent's tab: a terminal's title, or a chat's name. */
   async rename(handle, title) {
