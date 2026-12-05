@@ -82,6 +82,19 @@ function delegationRules(team: Team): string[] {
   ];
 }
 
+/** Only for modes where the lead delegates: a request with several deliverables that can ship separately. */
+function epicFlowRules(): string[] {
+  return [
+    "## Several deliverables: epic flow",
+    "Use this when the request has more than one deliverable that can ship separately. One deliverable, or parts that only make sense together, stay an ordinary delegation.",
+    "1. Write the spec, then open an epic and one sub-issue per deliverable with `gh` (link each sub-issue to the epic, and write its dependencies in the sub-issue). The plugin does not open issues.",
+    "2. Plan waves: a wave is the sub-issues whose dependencies are merged and whose paths don't overlap, at most 4 sub-issues per wave.",
+    `3. Delegate one task per sub-issue with \`${T.delegate}\`, each with \`worktree\`, \`base\` (the remote branch the PR merges into: \`origin/main\`, or the fork's remote in a fork), \`issue\` (the sub-issue's **URL**) and \`paths\` (the paths the task changes). Pick the candidate by its notes for the sub-issue's difficulty.`,
+    "4. When a member reports: review its branch with the code-reviewer and silent-failure-hunter agents and have the member fix what they find. Then push the branch, open the PR with `Closes #<issue>`, wait until the repo's required checks pass on the latest commit (read them with `gh pr checks <pr> --watch`; in repos set up like the fudis ones the gate is \"Validate & Test\"), and merge.",
+    `5. After the merge, release the member's worktree (\`${TEAM_BIN} release\`), then start the next wave.`,
+  ];
+}
+
 function teamRules(): string[] {
   return [
     `## Team mode (${MODE_SPECS.team.pattern})`,
@@ -119,6 +132,7 @@ export function orchestratorPrompt(team: Team, source: string): string {
     "",
     ...delegationRules(team),
     "",
+    ...(team.mode === "auto" || team.mode === "delegation" ? [...epicFlowRules(), ""] : []),
     ...teamRules(),
     "",
     "## Rules",
@@ -174,6 +188,10 @@ export function worktreeHeader(worktree: { path: string; branch: string; issue?:
     `Branch: \`${worktree.branch}\``,
     worktree.issue === undefined ? "" : `Issue: ${typeof worktree.issue === "number" ? `#${worktree.issue}` : worktree.issue}`,
     "Commit on this branch; don't push and don't open a PR.",
+    "Work only in this worktree.",
+    "Run only the checks for the files you changed (the typecheck of the package, the tests of the changed files); never the whole suite.",
+    "The lead pushes and opens the PR after review.",
+    "When you finish, report the branch, your commits, the checks you ran and their results, and anything you did not do.",
   ].filter(Boolean).join("\n");
 }
 
