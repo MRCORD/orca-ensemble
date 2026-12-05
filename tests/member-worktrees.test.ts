@@ -484,4 +484,9 @@ describe("the lead view's members show their worktree", () => {
     await member("m4", { id: "wt4", path: gone, name: "api-4", branch: "b4", base: "main" });
     expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: gone, removed: true, issue: null });
   });
+
+  it("does not call a WSL worktree removed while its distro may be stopped", async () => {
+    await member("wsl", { id: "wt5", path: "\\\\wsl.localhost\\Ubuntu\\home\\u\\api-5", name: "api-5", branch: "b5", base: "main" });
+    expect((await viewOf("wsl")).worktree!.removed).toBe(false);
+  });
 });

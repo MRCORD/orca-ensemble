@@ -11585,7 +11585,7 @@ function issueView(issue2) {
   return { number: trailing ? Number(trailing[1]) : null, url: text2 };
 }
 function memberWorktreeView(worktree) {
-  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: !existsSync3(worktree.path), issue: worktree.issue === void 0 ? null : issueView(worktree.issue) };
+  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: !isWslPath(worktree.path) && !existsSync3(worktree.path), issue: worktree.issue === void 0 ? null : issueView(worktree.issue) };
 }
 async function leadView(deps, lead) {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
