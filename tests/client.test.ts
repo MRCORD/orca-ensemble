@@ -53,7 +53,7 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
     ], settings: { language: "auto", directive: true, defaultTeam: "" } }),
     start: async (input: StartInput) => {
       started.push(input);
-      return { terminalId: "term_new", workspaceId: "w1", path: input.workspacePath ?? "/wt/new" };
+      return { terminalId: "term_new", workspaceId: "w1", path: input.workspacePath ?? "/wt/new", team: "the team named in the worktree" };
     },
     session: async () => (options.session ? options.session(sessionCalls++) : (options.leads ?? [])[0] ?? null),
     confirmBrief: async () => ({ ok: true, notified: true }),
@@ -99,7 +99,19 @@ describe("starting a team session", () => {
     await run("start", "/wt/feature/src", "--team", "fast pair", "Fix it");
     expect(started[0]).toMatchObject({ workspacePath: "/wt/feature", team: { kind: "preset", presetId: "p-9" } });
     await run("start", "/code/app", "--team", "web", "--worktree", "dark-mode", "Add it");
-    expect(started[1]).toMatchObject({ projectPath: "/code/app", newWorkspace: { name: "dark-mode" } });
+    expect(started[1]).toMatchObject({ projectPath: "/code/app", newWorkspace: { name: "dark-mode" }, team: { kind: "named", name: "web", root: "/code/app", presetId: "p-5" } });
+  });
+
+  it("leaves a new worktree's team to the worker, which looks in the worktree first (#27)", async () => {
+    const { run, started } = harness();
+    // Not in the checkout's teams or the presets: the remote base may have it.
+    const answer = await run("start", "/code/app", "--team", "console", "--worktree", "lint", "Fix it");
+    expect(answer.isError).toBe(false);
+    expect(answer.text).toContain("Started the team named in the worktree in /wt/new.");
+    expect(started[0]).toEqual({ projectPath: "/code/app", newWorkspace: { name: "lint" }, team: { kind: "named", name: "console", root: "/code/app" }, request: "Fix it" });
+    // No --team: the worker picks the worktree's only team, else the default.
+    await run("start", "/code/app", "--worktree", "lint-2", "Fix it");
+    expect(started[1]?.team).toEqual({ kind: "named", name: null, root: "/code/app" });
   });
 
   it("asks which team when the project has several, and refuses unknown places, teams and modes", async () => {
