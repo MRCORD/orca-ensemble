@@ -586,18 +586,18 @@ var OrcaAdapter = class _OrcaAdapter {
     this.noteLaunched(terminalId, input.agent, ran);
     return { terminalId, surface: ran };
   }
-  /** Creates a worktree workspace in a project and starts the lead in it; returns the lead's terminal or chat. */
+  /** Creates a worktree workspace in a project and starts nothing in it: the lead starts once its team is known. */
   async createWorkspace(input) {
-    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", input.surface ?? "terminal", "--prompt", input.prompt, "--activate"];
-    if (input.model) args.push("--model", input.model);
-    if (input.model && input.effort) args.push("--effort", input.effort);
+    const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--activate"];
     if (input.baseBranch) args.push("--base-branch", input.baseBranch);
-    const result = await this.launchCli(args, 18e4, input.as);
-    const terminalId = result.launch?.outcome?.handle ?? result.agentTerminalHandle;
-    if (!terminalId) throw new Error("Orca created the workspace but did not start the lead.");
-    const ran = result.launch?.outcome?.kind === "structured" || isChatHandle(terminalId) ? "chat" : "terminal";
-    this.noteLaunched(terminalId, input.agent, ran);
-    return { terminalId, workspaceId: result.worktree.id, path: result.worktree.path, surface: ran };
+    const result = await this.runCli(args, 18e4);
+    const made = result?.worktree;
+    if (!made?.id || !made.path) throw new Error("Orca did not report the new worktree.");
+    return { workspaceId: made.id, path: made.path };
+  }
+  /** Removes a worktree this plugin just created and nothing ran in, with its branch. */
+  async discardWorkspace(workspaceId) {
+    await this.runCli(["worktree", "rm", "--worktree", `id:${workspaceId}`, "--delete-branch"], 12e4);
   }
   /**
    * Creates a worktree for one task as a child of the worktree at `parentPath`, from the branch `base`, and starts
@@ -11743,9 +11743,23 @@ function createApi(deps) {
   async function start(input) {
     notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : input.workspacePath ?? input.projectPath);
     const settings = await deps.settings();
-    const picked = await resolveTeam(input.team);
-    let team = picked.team;
+    if (input.newWorkspace && input.projectPath) {
+      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch });
+      const picked2 = await resolveTeam(input.team, settings.defaultTeam, made.path).catch(async (error2) => {
+        const left = await adapter.discardWorkspace(made.workspaceId).then(() => null, (failure2) => failure2);
+        if (!left) throw error2;
+        throw new Error(`${error2 instanceof Error ? error2.message : String(error2)} The new worktree at ${made.path} could not be removed: ${left instanceof Error ? left.message : String(left)}`);
+      });
+      return launchLead(input, settings, picked2, { path: made.path, workspaceId: made.workspaceId, projectName: baseName(input.projectPath) });
+    }
+    const path = input.workspacePath ?? input.projectPath;
+    if (!path) throw new Error("Pick a workspace or a project.");
+    const picked = await resolveTeam(input.team, settings.defaultTeam);
+    return launchLead(input, settings, picked, { path, workspaceId: null, projectName: baseName(path) });
+  }
+  async function launchLead(input, settings, picked, where) {
     const source = picked.source;
+    let team = picked.team;
     const override = input.mode && isTeamMode(input.mode) && input.mode !== team.mode ? input.mode : null;
     const language = toLanguage(input.language ?? team.language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
     team = { ...team, language };
@@ -11754,41 +11768,23 @@ function createApi(deps) {
     const sourceLabel = source.kind === "file" ? source.file : source.kind === "preset" ? `the preset "${teamTitle(team)}"` : "the team chosen at start";
     const prompt = P.leadStartPrompt(team, sourceLabel, input.request);
     const systemPrompt = P.orchestratorPrompt(team, sourceLabel);
-    const chatMarked = `${promptsFor(language).chatNote(adapter.teamBin)}
+    const marked = surfaceOf(team.lead) === "chat" ? `${P.chatNote(adapter.teamBin)}
 
+${prompt}` : `[ensemble:${launchId}]
 ${prompt}`;
     const base = { projectId: null, projectName: "", source, team, language, mode: override, locked: null, roles: [], brief: null };
-    const wanted = surfaceOf(team.lead);
-    const model = team.lead.model && team.lead.agent === "pi" ? await resolveModel(team.lead.model) : team.lead.model;
-    const marked = wanted === "chat" ? chatMarked : `[ensemble:${launchId}]
-${prompt}`;
-    if (input.newWorkspace && input.projectPath) {
-      await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: "" }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const made = await adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: marked, surface: wanted }).catch(async (error2) => {
-        if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-        return adapter.createWorkspace({ projectPath: input.projectPath, name: input.newWorkspace.name, baseBranch: input.newWorkspace.baseBranch, agent: team.lead.agent, model, effort: team.lead.effort, prompt: `[ensemble:${launchId}]
-${prompt}`, surface: "terminal" });
-      });
-      await store2.updateIndex((index) => {
-        const lead = index.leads[made.terminalId];
-        index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
-      });
-      return { terminalId: made.terminalId, workspaceId: made.workspaceId, path: made.path };
-    }
-    const path = input.workspacePath ?? input.projectPath;
-    if (!path) throw new Error("Pick a workspace or a project.");
-    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked });
+    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path: where.path }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    const { terminalId } = await startLead({ path: where.path, team, prompt: marked });
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
+      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? where.workspaceId, path: where.path, projectName: where.projectName };
     });
-    return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? null, path };
+    return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? where.workspaceId, path: where.path, team: source.kind === "file" ? `the team ${teamTitle(picked.team, source.file)}` : sourceLabel };
   }
   async function adopt(input) {
     notInWsl(input.path);
     const settings = await deps.settings();
-    const picked = await resolveTeam(input.team);
+    const picked = await resolveTeam(input.team, settings.defaultTeam);
     let team = picked.team;
     const override = input.mode && input.mode !== team.mode ? input.mode : null;
     const language = toLanguage(input.language ?? team.language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
@@ -11799,11 +11795,37 @@ ${prompt}`, surface: "terminal" });
     if (!sent) await adapter.send(input.terminalId, promptsFor(language).leadStartPrompt(team, label, ""));
     return { ok: true };
   }
-  async function resolveTeam(choice) {
-    if (choice.kind === "file") {
-      const found = (await teamFiles(choice.root)).find((entry) => entry.file === choice.file);
-      if (!found?.team) throw new Error(`The team file ${choice.file} could not be read.`);
-      return { team: found.team, source: { kind: "file", file: choice.file } };
+  async function resolveTeam(choice, defaultTeam, worktree) {
+    if (choice.kind === "file" || choice.kind === "named") {
+      const roots = worktree && worktree !== choice.root ? [worktree, choice.root] : [choice.root];
+      const lists = await Promise.all(roots.map((root) => teamFiles(root)));
+      const fromFile = (entry) => {
+        if (!entry.team) throw new Error(`The team file ${entry.file} has problems: ${entry.errors.join("; ")}`);
+        return { team: entry.team, source: { kind: "file", file: entry.file } };
+      };
+      const named = (name2) => {
+        const key2 = name2.toLowerCase();
+        for (const list of lists) {
+          const found2 = list.find((entry) => entry.file === name2 || entry.title.toLowerCase() === key2 || entry.file.toLowerCase().endsWith(`/${key2}.team.json`));
+          if (found2) return found2;
+        }
+        return void 0;
+      };
+      if (choice.kind === "file") {
+        const found2 = lists.map((list) => list.find((entry) => entry.file === choice.file)).find(Boolean);
+        if (!found2) throw new Error(`The team file ${choice.file} could not be read.`);
+        return fromFile(found2);
+      }
+      const here = lists.find((list) => list.length) ?? [];
+      const wanted = choice.name ?? (here.length === 1 ? here[0].file : defaultTeam || null);
+      const found = wanted ? named(wanted) : void 0;
+      if (found) return fromFile(found);
+      if (choice.presetId) return resolveTeam({ kind: "preset", presetId: choice.presetId }, defaultTeam);
+      const titles = [...new Map(lists.flat().map((entry) => [entry.file, entry.title])).values()].join(", ") || "none";
+      const presets = (await readPresets(orca2)).map((entry) => teamTitle(entry.team)).join(", ") || "none";
+      const project = baseName(choice.root);
+      if (wanted) throw new Error(`No team or preset "${wanted}" for ${project}. Teams: ${titles}; presets: ${presets}.`);
+      throw new Error(`${project} has ${here.length ? `${here.length} teams` : "no team file"}: name one with --team (${titles}) or a preset with --preset (${presets}).`);
     }
     if (choice.kind === "preset") {
       const preset = (await readPresets(orca2)).find((entry) => entry.id === choice.presetId);
@@ -12284,34 +12306,42 @@ async function handleClient(request, deps) {
       const presetWanted = text(flags.preset);
       if (flags.preset !== void 0 && !presetWanted) return fail2("--preset takes a preset's name or id (`orca-ensemble presets` lists them).");
       if (presetWanted && flags.team !== void 0) return fail2("Give --team or --preset, not both.");
+      const worktree = text(flags.worktree);
       let file;
       let preset;
+      let team;
       if (presetWanted) {
         const picked = pickPreset(state.presets, presetWanted);
         if (typeof picked === "string") return fail2(picked);
         preset = picked;
+        team = { kind: "preset", presetId: preset.id };
+      } else if (worktree) {
+        const named = text(flags.team) ?? null;
+        const fallback = named ?? (state.settings.defaultTeam || null);
+        const picked = fallback ? pickPreset(state.presets, fallback) : void 0;
+        team = { kind: "named", name: named, root: project.path, ...picked && typeof picked !== "string" ? { presetId: picked.id } : {} };
       } else {
         const wanted = text(flags.team) ?? (project.teams.length === 1 ? project.teams[0].file : state.settings.defaultTeam || void 0);
-        if (!wanted) return fail2(`${project.name} has ${project.teams.length ? `${project.teams.length} teams` : "no team file"}: name one with --team (${project.teams.map((team) => team.title).join(", ") || "none"}) or a preset with --preset (${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}).`);
+        if (!wanted) return fail2(`${project.name} has ${project.teams.length ? `${project.teams.length} teams` : "no team file"}: name one with --team (${project.teams.map((team2) => team2.title).join(", ") || "none"}) or a preset with --preset (${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}).`);
         const key2 = wanted.toLowerCase();
-        file = project.teams.find((team) => team.file === wanted || team.title.toLowerCase() === key2 || team.file.toLowerCase().endsWith(`/${key2}.team.json`));
+        file = project.teams.find((team2) => team2.file === wanted || team2.title.toLowerCase() === key2 || team2.file.toLowerCase().endsWith(`/${key2}.team.json`));
         if (!file) {
           const picked = pickPreset(state.presets, wanted);
           preset = typeof picked === "string" ? void 0 : picked;
         }
-        if (!file && !preset) return fail2(`No team or preset "${wanted}" for ${project.name}. Teams: ${project.teams.map((team) => team.title).join(", ") || "none"}; presets: ${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}.`);
+        if (!file && !preset) return fail2(`No team or preset "${wanted}" for ${project.name}. Teams: ${project.teams.map((team2) => team2.title).join(", ") || "none"}; presets: ${state.presets.map((entry) => teamTitle(entry.team)).join(", ") || "none"}.`);
+        if (file?.errors.length) return fail2(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
+        team = file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset.id };
       }
-      if (file?.errors.length) return fail2(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
-      const worktree = text(flags.worktree);
       const input = {
         ...worktree ? { projectPath: project.path, newWorkspace: { name: worktree } } : { workspacePath: path },
-        team: file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset.id },
+        team,
         request: requestText,
         ...mode ? { mode } : {},
         ...language ? { language } : {}
       };
       const started = await api.start(input);
-      const head = [`Started ${file ? `the team ${file.title}` : `the preset ${teamTitle(preset.team)}`} in ${started.path}.`, `Lead: ${started.terminalId}`];
+      const head = [`Started ${file ? `the team ${file.title}` : preset ? `the preset ${teamTitle(preset.team)}` : started.team} in ${started.path}.`, `Lead: ${started.terminalId}`];
       if (flags.wait) {
         const waited = await waitFor(started.terminalId, Number(text(flags.wait) ?? 540) || 540);
         return { ...waited, text: [...head, "", waited.text].join("\n"), data: { started, ...waited.data } };
