@@ -80,6 +80,8 @@ export interface LeadView {
   pendingBrief: PendingBriefView | null;
   run: RunView | null;
   runCount: number;
+  /** Worktrees of this lead's members that still exist: a session that ended leaves them for the user to remove. */
+  worktrees: { name: string; branch: string; path: string }[];
 }
 
 /** A live session as the browser overview shows it: who, where, its state, what waits for the person, and its run. */

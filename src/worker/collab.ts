@@ -19,7 +19,7 @@ import { parseTeam, runtimeLabel, type Team } from "../shared/team";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
-import { LaunchRefused, type OrcaAdapter } from "./adapter";
+import { LaunchRefused, type OrcaAdapter, type WorktreePush } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
 import { asActor, newLaunchId, type LeadSession, type MemberSession, type SessionRole, type Store } from "./store";
@@ -1879,6 +1879,51 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     },
   });
 
+  const releaseTool = defineTool({
+    name: L.release,
+    title: tr("Release a worktree", "释放工作树"),
+    description: tr(
+      "Remove the worktree of a member that finished its task in its own worktree, once its work is merged. Refused while the member works or waits for input. It never forces: when Orca or git refuses (changes in the worktree), the message comes back and nothing changes. The branch is kept, and the result says whether it was pushed. The member is retired.",
+      "在成员的任务（在它自己的工作树里完成）合并之后，删除它的工作树。成员还在工作或在等待输入时会被拒绝。绝不强制删除：Orca 或 git 拒绝时（工作树里有改动），会返回它们的消息，且不改变任何东西。分支会保留，结果会说明它是否已推送。成员随之退役。",
+    ),
+    input: z.object({
+      member: z.string().min(1).describe(tr("The member to release: its name as the run shows it, its role, its worktree name or its agent id", "要释放的成员：运行中显示的名字、角色、工作树名或 agent id")),
+    }),
+    async execute({ member: wanted }, { agent }) {
+      const ctx = await leadContext(agent);
+      const mine = store.members().filter((entry) => entry.leadTerminalId === agent.id);
+      const matches = mine.filter((entry) => entry.terminalId === wanted.trim() || [entry.title, entry.role, entry.worktree?.name ?? ""].some((name) => key(name) === key(wanted)));
+      // A role can have several members; the ones in a worktree still present are the candidates.
+      const present = matches.filter((entry) => entry.worktree && !entry.worktree.removedAt);
+      const found = present.length ? present : matches;
+      if (found.length > 1) return fail(tr(`More than one member matches "${wanted}": ${found.map((entry) => entry.title).join(", ")}. Name one of them.`, `有多个成员匹配「${wanted}」：${found.map((entry) => entry.title).join("、")}。请指明其中一个。`));
+      const member = found[0];
+      if (!member) return fail(tr(`You have no member "${wanted}". Members with a worktree: ${mine.filter((entry) => entry.worktree && !entry.worktree.removedAt).map((entry) => entry.title).join(", ") || "none"}.`, `你没有成员「${wanted}」。有工作树的成员：${mine.filter((entry) => entry.worktree && !entry.worktree.removedAt).map((entry) => entry.title).join("、") || "无"}。`));
+      const worktree = member.worktree;
+      if (!worktree) return fail(tr(`${member.title} has no worktree of its own: it works in your checkout, so there is nothing to release.`, `${member.title} 没有自己的工作树：它在你的检出目录里工作，没有可释放的内容。`));
+      if (worktree.removedAt) return fail(tr(`The worktree ${worktree.name} of ${member.title} was already removed.`, `${member.title} 的工作树 ${worktree.name} 已经删除。`));
+      const runs = store.allRuns().filter((run) => run.leadAgentId === agent.id && memberOf(run, member.terminalId));
+      const tracked = runs.some((run) => workingMembers(run).some((entry) => entry.agentId === member.terminalId));
+      const live = !tracked && (await agentAlive(member.terminalId, ctx.lead.workspaceId)) && !(await isIdleAgent(member.terminalId, ctx.lead.workspaceId));
+      if (tracked || live) return fail(tr(`${member.title} is still working or waiting for input: end your turn and release it once it has reported (the plugin tells you). Nothing was removed.`, `${member.title} 还在工作或在等待输入：先结束你的回合，等它汇报后再释放（插件会通知你）。没有删除任何东西。`));
+      const result = await orca().removeWorktree({ id: worktree.id, path: worktree.path, branch: worktree.branch, repoPath: ctx.lead.path });
+      if (!result.removed) return fail(tr(`Orca did not remove the worktree ${worktree.name} of ${member.title}; nothing changed, and ${member.title} stays. Orca says: ${result.message}`, `Orca 没有删除 ${member.title} 的工作树 ${worktree.name}；没有任何改动，${member.title} 保持原样。Orca 的消息：${result.message}`));
+      await store.patchMember(member.terminalId, { worktree: { ...worktree, removedAt: now() } });
+      for (const run of runs) if (!memberOf(run, member.terminalId)?.retired) await store.mutate(run.id, (current) => retireMember(current, member.terminalId, now()));
+      const pushed: Record<WorktreePush, string> = {
+        pushed: tr(`The branch ${worktree.branch} is pushed.`, `分支 ${worktree.branch} 已推送。`),
+        unpushed: tr(`The branch ${worktree.branch} was NOT pushed: its commits live only in the local branch, which is kept. Push it, or open its PR, before anyone deletes it.`, `分支 ${worktree.branch} 没有推送：它的提交只存在于本地分支（已保留）。在有人删除它之前，请先推送或开 PR。`),
+        gone: tr(`The upstream of ${worktree.branch} no longer exists on the remote (deleted after a merge, or removed); the local branch is kept.`, `${worktree.branch} 的上游分支在远程已不存在（合并后删除或被移除）；本地分支已保留。`),
+        unknown: tr(`Could not tell whether ${worktree.branch} was pushed; the local branch is kept.`, `无法判断 ${worktree.branch} 是否已推送；本地分支已保留。`),
+      };
+      // Orca keeps the branch by default; a host that deleted it takes unpushed commits off every branch.
+      const lost = result.branch.kept === false
+        ? tr(` WARNING: this Orca host also deleted the local branch ${worktree.branch}; its last commit was ${result.branch.head ?? "unknown"}${result.push === "pushed" ? "" : ", which was not pushed, so it is no longer on any branch (recover it with git branch <name> <commit> while git still has it)"}.`, ` 警告：这个 Orca 版本还删除了本地分支 ${worktree.branch}；它的最后一个提交是 ${result.branch.head ?? "未知"}${result.push === "pushed" ? "" : "，该提交未推送，现在不在任何分支上（在 git 还保留时可用 git branch <名称> <提交> 找回）"}。`)
+        : "";
+      return leadMail(agent.id, ok(tr(`Removed the worktree ${worktree.name} (${worktree.path}) of ${member.title}, who is retired. ${pushed[result.push]}${lost}`, `已删除 ${member.title} 的工作树 ${worktree.name}（${worktree.path}），该成员已退役。${pushed[result.push]}${lost}`)));
+    },
+  });
+
   // ----- Member tools
 
   const readTool = defineTool({
@@ -2142,7 +2187,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     execute: (input, context) => asActor(actorOf(context.agent.id), () => Promise.resolve(tool.execute(input, context))),
   });
   return {
-    lead: [statusTool, roleTool, delegateTool, briefTool, kickoffTool, tasksTool, broadcastTool, sendTool, waitTool, boardTool, closeTool].map((tool) => as(tool, () => "lead")),
+    lead: [statusTool, roleTool, delegateTool, briefTool, kickoffTool, tasksTool, broadcastTool, sendTool, waitTool, boardTool, closeTool, releaseTool].map((tool) => as(tool, () => "lead")),
     member: [readTool, taskTool, postTool, claimTool, reportTool].map((tool) => as(tool, (agentId) => agentId)),
   };
 }

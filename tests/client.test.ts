@@ -31,6 +31,7 @@ const lead = (over: Partial<LeadView> = {}): LeadView => ({
   pendingBrief: null,
   run: null,
   runCount: 0,
+  worktrees: [],
   ...over,
 });
 
