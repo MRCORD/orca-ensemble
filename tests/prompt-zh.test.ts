@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { addPost, addTasks, createRun, upsertMember, type BoardPost, type BoardTask, type Brief, type Run } from "../src/shared/collab";
+import type { PrCi } from "../src/shared/ci";
 import { PLUGIN_MESSAGE_PREFIX, TEAM_BIN } from "../src/shared/modes";
 import * as en from "../src/shared/prompt";
 import * as zh from "../src/shared/prompt-zh";
@@ -66,6 +67,9 @@ function cases(): Array<[string, string, string]> {
   // api (a1) holds T1 and stopped without finishing it, after its reminders.
   const stalled: Run = { ...plain, tasks: plain.tasks.map((entry, at) => (at === 0 ? { ...entry, state: "doing" as const, owner: "a1", ownerTitle: "api" } : entry)), members: plain.members.map((member) => (member.agentId === "a1" ? { ...member, state: "done" as const, reminders: 2 } : member)) };
   const both = <A extends unknown[]>(label: string, pick: (m: typeof en) => (...args: A) => string, ...args: A): [string, string, string] => [label, pick(en)(...args), pick(zh as unknown as typeof en)(...args)];
+  const ci = (over: Partial<PrCi>): PrCi => ({ number: 7, url: "https://github.com/MRCORD/app/pull/7", repo: "MRCORD/app", headSha: "abcdef1234567890", state: "open", draft: false, checks: [], verdict: "pass", queue: null, failure: null, gate: null, rerunSha: null, notified: null, checkedAt: NOW, ...over });
+  const failure = { runId: 555, job: "Checks", step: "Run tests", link: "https://github.com/MRCORD/app/actions/runs/555/job/1", logTail: "FAIL a.test.ts\nexpected 1" };
+  const item = (over: Partial<PrCi>) => [{ title: "auth", branch: "member/auth", pr: ci(over) }];
   return [
     both("orchestratorPrompt", (m) => m.orchestratorPrompt, team, ".agents/teams/web.team.json"),
     both("orchestratorPrompt (no roles)", (m) => m.orchestratorPrompt, bare, "preset web"),
@@ -100,6 +104,11 @@ function cases(): Array<[string, string, string]> {
     both("modeChangedPrompt (override)", (m) => m.modeChangedPrompt, "team", "auto"),
     both("modeChangedPrompt (team's mode)", (m) => m.modeChangedPrompt, null, "delegation"),
     both("memberStartPrompt", (m) => m.memberStartPrompt, team, role, "First work."),
+    both("ciNoticePrompt (green)", (m) => m.ciNoticePrompt, item({ verdict: "pass" })),
+    both("ciNoticePrompt (green, a human must merge)", (m) => m.ciNoticePrompt, item({ verdict: "pass", gate: { ok: false, reasons: ["touches pnpm-lock.yaml"] } })),
+    both("ciNoticePrompt (red)", (m) => m.ciNoticePrompt, item({ verdict: "fail", failure })),
+    both("ciNoticePrompt (infrastructure, failed again)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure, rerunSha: "abcdef1234567890" })),
+    both("ciNoticePrompt (infrastructure, not rerun)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure })),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
   ];
 }
