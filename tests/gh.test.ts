@@ -106,16 +106,17 @@ describe("runIdOf", () => {
 describe("failureOf", () => {
   const jobs = {
     jobs: [
-      { name: "Build", conclusion: "success", url: "https://github.com/o/r/actions/runs/77/job/1", steps: [{ name: "Compile", conclusion: "success" }] },
-      { name: "Deploy", conclusion: "cancelled", url: "https://github.com/o/r/actions/runs/77/job/2", steps: [] },
-      { name: "Tests (api)", conclusion: "failure", url: "https://github.com/o/r/actions/runs/77/job/3", steps: [{ name: "Set up job", conclusion: "success" }, { name: "Run the tests", conclusion: "failure" }, { name: "Post checkout", conclusion: "skipped" }] },
-      { name: "Validate & Test", conclusion: "failure", url: "https://github.com/o/r/actions/runs/77/job/4", steps: [{ name: "Fail unless every job succeeded", conclusion: "failure" }] },
+      { databaseId: 1, name: "Build", conclusion: "success", url: "https://github.com/o/r/actions/runs/77/job/1", steps: [{ name: "Compile", conclusion: "success" }] },
+      { databaseId: 2, name: "Deploy", conclusion: "cancelled", url: "https://github.com/o/r/actions/runs/77/job/2", steps: [] },
+      { databaseId: 4, name: "Validate & Test", conclusion: "failure", url: "https://github.com/o/r/actions/runs/77/job/4", steps: [{ name: "Fail unless every job succeeded", conclusion: "failure" }] },
+      { databaseId: 3, name: "Tests (api)", conclusion: "failure", url: "https://github.com/o/r/actions/runs/77/job/3", steps: [{ name: "Set up job", conclusion: "success" }, { name: "Run the tests", conclusion: "failure" }, { name: "Post checkout", conclusion: "skipped" }] },
     ],
   };
 
-  it("picks the first failed job, its failed steps and its own log lines", async () => {
+  it("picks the failed job that is not the gate, even when the gate is listed first, and reads that job's log", async () => {
     say("run_view", jobs);
-    say("run_view.log", "Tests (api)\tRun the tests\t2026-12-08T10:00:00Z FAIL expected 1 to be 2\nValidate & Test\tFail\t2026-12-08T10:01:00Z ##[error]Process completed with exit code 1.\n");
+    say("run_view.log.job", "Tests (api)\tRun the tests\t2026-12-08T10:00:00Z FAIL expected 1 to be 2\n");
+    say("run_view.log", "Tests (api)\tRun the tests\tts FAIL\nValidate & Test\tFail\tts ##[error]Process completed with exit code 1.\n");
     expect(await failureOf("o/r", 77)).toEqual({
       job: "Tests (api)",
       conclusion: "failure",
@@ -123,12 +124,24 @@ describe("failureOf", () => {
       link: "https://github.com/o/r/actions/runs/77/job/3",
       logTail: "Tests (api)\tRun the tests\t2026-12-08T10:00:00Z FAIL expected 1 to be 2",
     });
+    expect(calls()[1]).toBe("run view 77 -R o/r --log-failed --job 3");
+  });
+
+  it("falls back to the run's log, this job's lines, when the job's own log is empty", async () => {
+    say("run_view", jobs);
+    say("run_view.log", "Tests (api)\tRun the tests\tts FAIL\nValidate & Test\tFail\tts ##[error]gate\n");
+    expect((await failureOf("o/r", 77))!.logTail).toBe("Tests (api)\tRun the tests\tts FAIL");
+  });
+
+  it("names the gate only when nothing else failed", async () => {
+    say("run_view", { jobs: [jobs.jobs[2]] });
+    expect(await failureOf("o/r", 77)).toMatchObject({ job: "Validate & Test", failedSteps: ["Fail unless every job succeeded"] });
   });
 
   it("keeps at most the last 64 KB of the log, from a line start", async () => {
     say("run_view", jobs);
     const lines = Array.from({ length: 4000 }, (_, i) => `Tests (api)\tRun the tests\tts line ${i} ${"x".repeat(40)}`);
-    say("run_view.log", lines.join("\n"));
+    say("run_view.log.job", lines.join("\n"));
     const f = await failureOf("o/r", 77);
     expect(f!.logTail.length).toBeLessThanOrEqual(64 * 1024);
     expect(f!.logTail.endsWith("line 3999 " + "x".repeat(40))).toBe(true);
@@ -136,7 +149,8 @@ describe("failureOf", () => {
   });
 
   it("still answers when the logs expired", async () => {
-    say("run_view", { jobs: [jobs.jobs[2]] });
+    say("run_view", { jobs: [jobs.jobs[3]] });
+    say("run_view.log.job", "", 1, "failed to get run log: log not found\n");
     say("run_view.log", "", 1, "failed to get run log: log not found\n");
     expect(await failureOf("o/r", 77)).toMatchObject({ job: "Tests (api)", logTail: "" });
   });
@@ -218,7 +232,30 @@ describe("repoOfRemote", () => {
 });
 
 describe("queueReason", () => {
-  it("is null: the reason field of `instabox ci --json` could not be observed", async () => {
-    expect(await queueReason("o/r", "abc")).toBeNull();
+  const job = (extra: object) => ({ repo: "O/R", workflow: "CI", job: "Tests", state: "queued", commit: "ABC123", ...extra });
+  const instabox = (jobs: object[]) => writeFileSync(join(dir, "instabox.out"), JSON.stringify({ jobs }));
+
+  it("gives the reason of a waiting job of that repo and commit, ignoring case", async () => {
+    instabox([job({ repo: "o/other", reason: "other repo" }), job({ reason: "starts per hour limit reached" })]);
+    expect(await queueReason("o/r", "abc123")).toBe("starts per hour limit reached");
+  });
+
+  it("gives the reason of a refused job and not that of a job that succeeded", async () => {
+    instabox([job({ state: "completed", conclusion: "success", reason: "stale" })]);
+    expect(await queueReason("o/r", "abc123")).toBeNull();
+    instabox([job({ state: "completed", conclusion: "failure", reason: "label not on your plan" })]);
+    expect(await queueReason("o/r", "abc123")).toBe("label not on your plan");
+  });
+
+  it("is null for another commit, without a reason, with instabox failing or missing", async () => {
+    instabox([job({ reason: "waits" })]);
+    expect(await queueReason("o/r", "def456")).toBeNull();
+    instabox([job({})]);
+    expect(await queueReason("o/r", "abc123")).toBeNull();
+    writeFileSync(join(dir, "instabox.code"), "1");
+    expect(await queueReason("o/r", "abc123")).toBeNull();
+    process.env.PATH = "/usr/bin:/bin";
+    resetCliCache();
+    expect(await queueReason("o/r", "abc123")).toBeNull();
   });
 });
