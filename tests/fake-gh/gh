@@ -1,0 +1,12 @@
+#!/bin/sh
+# A fake `gh` for tests/gh.test.ts: answers from files in $FAKE_GH_DIR named after the command, so a test says what gh
+# prints and how it exits. Key: "<arg1>_<arg2>", plus ".required" when --required is given and ".log" for --log-failed.
+key="$1_$2"
+case " $* " in *" --required "*) key="$key.required";; esac
+case " $* " in *" --log-failed "*) key="$key.log";; esac
+echo "$*" >> "$FAKE_GH_DIR/calls"
+[ -f "$FAKE_GH_DIR/$key.out" ] && cat "$FAKE_GH_DIR/$key.out"
+[ -f "$FAKE_GH_DIR/$key.err" ] && cat "$FAKE_GH_DIR/$key.err" >&2
+code=0
+[ -f "$FAKE_GH_DIR/$key.code" ] && code=$(cat "$FAKE_GH_DIR/$key.code")
+exit "$code"
