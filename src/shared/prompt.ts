@@ -1,7 +1,7 @@
 // What the plugin tells agents, in English (see prompt-zh.ts for Chinese). The lead and members reach the team through
 // the `agent-team` command the plugin puts on their PATH: `agent-team <command> '<json>'`, or the JSON on stdin.
 import { briefText, inboxText, stalledTasks, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
-import type { PrCi } from "./ci";
+import { instaboxStopOf, type PrCi } from "./ci";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, TEAM_BIN, type TeamMode } from "./modes";
 import { runtimeLabel, type Role, type Team } from "./team";
 
@@ -357,14 +357,20 @@ export function ciNoticePrompt(items: readonly { title: string; branch: string; 
         return `${head}: the required checks passed on ${sha}. Merge it, then release ${title}'s worktree (\`${T.release}\`).`;
       case "fail":
         return [`${head}: the required checks failed on ${sha}: ${where}.`, ...tail, "", `Send the fix to ${title} (\`${T.send}\`); it commits, you review and push again.`].join("\n");
-      case "infra":
+      case "infra": {
+        const stop = instaboxStopOf(pr.failure);
+        const rerun = `\`gh run rerun${pr.failure?.runId ? ` ${pr.failure.runId}` : " <run>"} --failed\``;
+        // instabox stopped the job before it ran: GitHub shows its check as queued, and it never starts by itself.
+        if (stop) return [`${head}: instabox ${stop} a job of the required checks on ${sha} before it ran${where ? `: ${where}` : ""}. GitHub shows its check as queued, and it never starts by itself. The plugin did not rerun it: it would be ${stop} again until the cause is fixed.`, ...tail, "", `Fix the cause if you can (for example wait until the machine start limit resets), rerun the job (${rerun}), and end your turn: the plugin messages you when it finishes. Otherwise tell the user.`].join("\n");
         if (pr.rerunSha === pr.headSha) return [`${head}: the required checks failed on ${sha} again after the plugin reran them, and the failure is the machine's, not the code's${where ? `: ${where}` : ""}.`, ...tail, "", "Look at the run and tell the user."].join("\n");
-        return [`${head}: the required checks failed on ${sha} for a reason that is the machine's, not the code's${where ? `: ${where}` : ""}. The plugin could not rerun the failed jobs.`, ...tail, "", `Look at the run; when it is an infrastructure failure, rerun it once yourself (\`gh run rerun${pr.failure ? ` ${pr.failure.runId}` : " <run>"} --failed\`), and end your turn: the plugin messages you when it finishes.`].join("\n");
+        return [`${head}: the required checks failed on ${sha} for a reason that is the machine's, not the code's${where ? `: ${where}` : ""}. The plugin could not rerun the failed jobs: GitHub refused the rerun, or the failure has no Actions run to rerun.`, ...tail, "", `Look at the run; when it is an infrastructure failure, rerun it once yourself (${rerun}), and end your turn: the plugin messages you when it finishes.`].join("\n");
+      }
       case "pending":
-        return `${head}: the required checks are still running on ${sha}.`;
+        // Only a head that stayed without checks is told (noticeDue): a pending head with checks is never a notice.
+        return `${head}: no required checks reported on ${sha} after 10 minutes. Check that the workflow ran (path filters, a merge conflict, a repo without CI), and tell the user if the PR has no CI.`;
     }
   });
-  return [`${PLUGIN_MESSAGE_PREFIX} CI finished on ${items.length === 1 ? "a member's PR" : `${items.length} members' PRs`}.`, "", blocks.join("\n\n"), "", "Then end your turn: the plugin messages you again when something else needs you."].join("\n");
+  return [`${PLUGIN_MESSAGE_PREFIX} CI ${items.every((item) => item.pr.verdict !== "pending") ? "finished" : "needs a look"} on ${items.length === 1 ? "a member's PR" : `${items.length} members' PRs`}.`, "", blocks.join("\n\n"), "", "Then end your turn: the plugin messages you again when something else needs you."].join("\n");
 }
 
 export function leadNoticePrompt(run: Run): string {

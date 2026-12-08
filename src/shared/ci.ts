@@ -63,6 +63,8 @@ export interface PrCi {
   rerunSha: string | null;
   /** `${headSha}:${verdict}` last told to the lead: each finished head is told once. */
   notified: string | null;
+  /** When the plugin first saw this head commit; a new head resets it. A head with no checks for NO_CHECKS_AFTER_MS is told to the lead. */
+  headSince: string;
   /** When the plugin last read the PR from GitHub. */
   checkedAt: string;
 }
@@ -129,8 +131,6 @@ export const RUNNER_LOSS_MARKERS: readonly string[] = [
   "The runner has received a shutdown signal",
   // The runner's connection to GitHub dropped mid-job, so the job's result is unknown.
   "lost communication with the server",
-  // The runner's worker process crashed before it could report its steps.
-  "Runner.Worker",
   // The machine's disk filled up; the tests did not fail on their own.
   "No space left on device",
 ];
@@ -269,6 +269,30 @@ export function logTail(text: string, max = CI_LOG_TAIL_CHARS): string {
  * The key the plugin uses to tell the lead about a PR's CI state once: a new head commit or a new verdict is news,
  * the same pair seen again is not.
  */
-export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict">): string {
-  return `${pr.headSha}:${pr.verdict}`;
+export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks">): string {
+  return pr.verdict === "pending" && pr.checks.length === 0 ? `${pr.headSha}:nochecks` : `${pr.headSha}:${pr.verdict}`;
+}
+
+/** A head that no check reported on for this long probably has no workflow for it (path filters, a merge conflict, no CI). */
+export const NO_CHECKS_AFTER_MS = 10 * 60_000;
+
+/**
+ * Whether the lead is owed a notice about this PR's head: a finished verdict, or a head that stayed without checks for
+ * NO_CHECKS_AFTER_MS. A pending PR that has checks is never told: its checks are running, and nothing is asked of the lead.
+ */
+export function noticeDue(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince" | "notified">, nowMs: number): boolean {
+  if (pr.verdict === "pending" && (pr.checks.length > 0 || nowMs - Date.parse(pr.headSince) < NO_CHECKS_AFTER_MS)) return false;
+  return noticeKey(pr) !== pr.notified;
+}
+
+/** What an instabox job that GitHub still shows as QUEUED did instead: "refused" or "failed" before it ran (gh.ts queueStatus). */
+export type InstaboxStop = "refused" | "failed";
+
+/** The log tail the plugin gives a failure it made from such a job; the notice names the cause from it. */
+export const instaboxStopTail = (stop: InstaboxStop, reason: string): string => `instabox ${stop} the job: ${reason}`;
+
+/** Whether a stored failure is an instabox stop (see instaboxStopTail), and which. */
+export function instaboxStopOf(failure: CiFailure | null): InstaboxStop | null {
+  const m = failure ? /^instabox (refused|failed) the job: /.exec(failure.logTail) : null;
+  return m ? (m[1] as InstaboxStop) : null;
 }

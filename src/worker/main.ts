@@ -100,7 +100,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   async function updateStatusBar(): Promise<void> {
     const active = store.activeRuns();
     const working = active.reduce((sum, run) => sum + run.members.filter((member) => member.state === "working").length, 0);
-    const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
+    // A red PR of a live session needs the user as much as a member that waits for them: its lead was told, and may not be able to act.
+    const live = new Set(store.leads().filter((lead) => !lead.endedAt).map((lead) => lead.terminalId));
+    const redPr = store.members().some((member) => live.has(member.leadTerminalId) && member.pr?.state === "open" && (member.pr.verdict === "fail" || member.pr.verdict === "infra"));
+    const attention = redPr || active.some((run) => run.members.some((member) => member.state === "attention"));
     const briefs = store.leads().filter((lead) => lead.brief && !lead.endedAt).length;
     const zh = locale.toLowerCase().startsWith("zh");
     const text = active.length

@@ -10,6 +10,7 @@ import { isPromptLanguage, isTeamMode, TEAM_MODES, type TeamMode } from "../shar
 import { parseTeam, teamTitle } from "../shared/team";
 import type { LeadView, ProjectView, RunDetail, StartInput } from "../shared/views";
 import type { Api } from "./api";
+import { prText } from "./pr-lines";
 
 export const CLIENT_BIN = "orca-ensemble";
 
@@ -203,7 +204,10 @@ function reportLines(run: RunDetail): string[] {
     for (const task of run.tasks) lines.push(`  ${task.id} [${task.state}] ${task.title}${task.ownerTitle ? ` — ${task.ownerTitle}` : task.role ? ` (${task.role})` : ""}${task.result ? `: ${task.result}` : ""}`);
   }
   lines.push("Members:");
-  for (const member of run.members) lines.push(`  ${member.title} (${member.role}, ${member.agent ?? "?"}${member.model ? `/${member.model}` : ""}) ${member.state}${member.result ? `\n    ${member.result.replace(/\n/g, "\n    ")}` : ""}`);
+  for (const member of run.members) {
+    lines.push(`  ${member.title} (${member.role}, ${member.agent ?? "?"}${member.model ? `/${member.model}` : ""}) ${member.state}${member.result ? `\n    ${member.result.replace(/\n/g, "\n    ")}` : ""}`);
+    if (member.pr) lines.push(`    PR ${prText(member.pr, false)}`);
+  }
   return lines;
 }
 

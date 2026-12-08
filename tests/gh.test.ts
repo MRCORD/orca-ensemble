@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { failureOf, findPr, ghStatus, GhError, lookup, parseGithubRemote, prChecks, prFiles, queueReason, repoOfRemote, rerunFailed, resetCliCache, runIdOf } from "../src/worker/gh";
+import { failureOf, findPr, ghStatus, GhError, lookup, parseGithubRemote, prChecks, prFiles, queueStatus, repoOfRemote, rerunFailed, resetCliCache, runIdOf } from "../src/worker/gh";
 
 const FAKE_BIN = join(__dirname, "fake-gh");
 const savedPath = process.env.PATH;
@@ -231,31 +231,32 @@ describe("repoOfRemote", () => {
   });
 });
 
-describe("queueReason", () => {
-  const job = (extra: object) => ({ repo: "O/R", workflow: "CI", job: "Tests", state: "queued", commit: "ABC123", ...extra });
+describe("queueStatus", () => {
+  // Fixtures of the shape instabox's OpenAPI schema gives (GitHubJob); a waiting or refused job was never seen live.
+  const job = (extra: object) => ({ repo: "O/R", workflow: "CI", job: "Tests", state: "started", commit: "ABC123", ...extra });
   const instabox = (jobs: object[]) => writeFileSync(join(dir, "instabox.out"), JSON.stringify({ jobs }));
 
-  it("gives the reason of a waiting job of that repo and commit, ignoring case", async () => {
-    instabox([job({ repo: "o/other", reason: "other repo" }), job({ reason: "starts per hour limit reached" })]);
-    expect(await queueReason("o/r", "abc123")).toBe("starts per hour limit reached");
+  it("gives the first waiting job of that repo and commit with its reason, ignoring case", async () => {
+    instabox([job({ repo: "o/other", state: "waiting", reason: "other repo" }), job({ state: "waiting", reason: "starts per hour limit reached" })]);
+    expect(await queueStatus("o/r", "abc123")).toEqual({ state: "waiting", job: "Tests", reason: "starts per hour limit reached" });
   });
 
-  it("gives the reason of a refused job and not that of a job that succeeded", async () => {
-    instabox([job({ state: "completed", conclusion: "success", reason: "stale" })]);
-    expect(await queueReason("o/r", "abc123")).toBeNull();
-    instabox([job({ state: "completed", conclusion: "failure", reason: "label not on your plan" })]);
-    expect(await queueReason("o/r", "abc123")).toBe("label not on your plan");
+  it("gives a refused or failed job, with an empty reason when instabox sent none", async () => {
+    instabox([job({ state: "refused", job: "Build" })]);
+    expect(await queueStatus("o/r", "abc123")).toEqual({ state: "refused", job: "Build", reason: "" });
+    instabox([job({ state: "failed", reason: "machine did not start" })]);
+    expect(await queueStatus("o/r", "abc123")).toEqual({ state: "failed", job: "Tests", reason: "machine did not start" });
   });
 
-  it("is null for another commit, without a reason, with instabox failing or missing", async () => {
-    instabox([job({ reason: "waits" })]);
-    expect(await queueReason("o/r", "def456")).toBeNull();
-    instabox([job({})]);
-    expect(await queueReason("o/r", "abc123")).toBeNull();
+  it("is null for jobs that run or finished, another commit, instabox failing or missing", async () => {
+    instabox([job({ state: "completed", conclusion: "success", reason: "stale" }), job({ state: "started" }), job({ state: "starting" })]);
+    expect(await queueStatus("o/r", "abc123")).toBeNull();
+    instabox([job({ state: "waiting", reason: "waits" })]);
+    expect(await queueStatus("o/r", "def456")).toBeNull();
     writeFileSync(join(dir, "instabox.code"), "1");
-    expect(await queueReason("o/r", "abc123")).toBeNull();
+    expect(await queueStatus("o/r", "abc123")).toBeNull();
     process.env.PATH = "/usr/bin:/bin";
     resetCliCache();
-    expect(await queueReason("o/r", "abc123")).toBeNull();
+    expect(await queueStatus("o/r", "abc123")).toBeNull();
   });
 });

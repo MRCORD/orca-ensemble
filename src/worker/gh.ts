@@ -298,34 +298,49 @@ export async function prFiles(repo: string, pr: number): Promise<{ path: string;
   return parsed.files.map((f) => ({ path: String(f.path), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }));
 }
 
-interface InstaboxJob {
+export interface InstaboxJob {
   repo?: string;
   commit?: string;
+  job?: string;
   state?: string;
-  conclusion?: string;
   reason?: string;
 }
 
-/** Conclusions of a job instabox refused or ended without running it, where `reason` explains why. */
-const REFUSED: Record<string, true> = { failure: true, cancelled: true, startup_failure: true };
+/** What instabox says about a job GitHub shows only as QUEUED: it waits for a machine, or it was refused or failed before it ran. */
+export interface QueueStatus {
+  state: "waiting" | "refused" | "failed";
+  job: string;
+  reason: string;
+}
+
+const QUEUE_STATES: Record<string, true> = { waiting: true, refused: true, failed: true };
 
 /**
- * Why a job of this repo and commit waits or was refused, from `instabox ci --json` (an object with `jobs`, newest first).
- * The field is `reason`, from instabox's OpenAPI schema (GitHubJob.reason: "Why the job waits, was refused or failed";
- * left out when empty). It comes from that schema, not from an observed job: every job `instabox ci --json` listed here was
- * completed and none had a reason. A job that has not completed gives its reason; a completed one only when its conclusion
- * is not a success (refused, cancelled or failed). Null when instabox is missing or fails, or no job of that commit has one.
+ * What instabox says about the jobs of this repo and commit, from `instabox ci --json` (an object with `jobs`, newest
+ * first): the first job whose `state` is waiting, refused or failed, with its `job` name and its `reason` ("" when it has
+ * none). GitHub shows such a job only as QUEUED, and a refused one never starts by itself, so this is the only way to tell a
+ * PR that waits for a machine from one that will wait forever. The fields are from instabox's OpenAPI schema
+ * (GitHubJob.state: waiting, starting, started, completed, refused, failed; GitHubJob.reason: "Why the job waits, was
+ * refused or failed", left out when empty), not from an observed waiting job: every job `instabox ci --json` listed here
+ * was completed. `instaboxJobs()` is null when instabox is missing or fails; queueStatus is then null, as it is when no
+ * job of that commit is in one of those states.
  */
-export async function queueReason(repo: string, sha: string): Promise<string | null> {
+export async function instaboxJobs(): Promise<InstaboxJob[] | null> {
   const file = await findCli("instabox");
   if (!file) return null;
   const r = await run(file, ["ci", "--json"], GH_TIMEOUT_MS, BUFFER);
   const parsed: { jobs?: InstaboxJob[] } | undefined = r.code === 0 ? parseJson(r.stdout) : undefined;
-  if (!parsed || !Array.isArray(parsed.jobs)) return null;
+  return parsed && Array.isArray(parsed.jobs) ? parsed.jobs : null;
+}
+
+/** The state of the first job of this repo and commit that waits, was refused or failed; `jobs` is one `instaboxJobs()` read, shared by every PR of a sweep (one `instabox ci` call per sweep). */
+export async function queueStatus(repo: string, sha: string, jobs?: InstaboxJob[] | null): Promise<QueueStatus | null> {
+  const listing = jobs === undefined ? await instaboxJobs() : jobs;
+  if (!listing) return null;
   const same = (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase();
-  for (const job of parsed.jobs) {
-    if (!job.reason || !same(job.repo, repo) || !same(job.commit, sha)) continue;
-    if (job.state !== "completed" || (job.conclusion !== undefined && REFUSED[job.conclusion])) return job.reason;
+  for (const job of listing) {
+    if (!job.state || !QUEUE_STATES[job.state] || !same(job.repo, repo) || !same(job.commit, sha)) continue;
+    return { state: job.state as QueueStatus["state"], job: String(job.job ?? ""), reason: String(job.reason ?? "") };
   }
   return null;
 }
