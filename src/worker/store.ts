@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { PrCi } from "../shared/ci";
 import type { Surface } from "../shared/agents";
 import { memberOf, newRunId, normalizeRun, type PendingBrief, type Run } from "../shared/collab";
 import { logEvents, traceRun, type FlowParty, type NewEvent } from "../shared/flow";
@@ -66,6 +67,8 @@ export interface MemberSession {
   orcaTaskId?: string;
   /** The child worktree the member was started in for one task; set only when the task asked for one. */
   worktree?: { id: string; path: string; name: string; branch: string; base: string; issue?: string | number; /** The files or folders its task claimed: the task's `paths`, else the role's folders. */ paths?: string[]; /** When the lead released it: the worktree is gone, the record stays for the run's history. */ removedAt?: string };
+  /** The PR of its worktree branch and that PR's CI, once the sweep found one (collab.ts). */
+  pr?: PrCi;
   /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
   agentSessionId?: string;
   title: string;

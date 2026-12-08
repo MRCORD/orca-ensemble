@@ -7,13 +7,13 @@ import type { BoardTask, Run } from "./collab";
 import type { CollabMode } from "./modes";
 
 /** The parts of a collaboration mode that agents read from and write to. */
-export const RUN_COMPONENTS = ["brief", "tasks", "plans", "board", "claims", "split", "contexts", "reports", "summary"] as const;
+export const RUN_COMPONENTS = ["brief", "tasks", "plans", "board", "claims", "split", "contexts", "reports", "summary", "ci"] as const;
 export type RunComponent = (typeof RUN_COMPONENTS)[number];
 
 export const FLOW_ACTIONS = [
   "confirm", "publish", "deliver", "add", "update", "drop", "reopen", "claim", "assign", "done", "release", "reassign", "reject",
   "submit", "approve", "return", "verdict", "notify", "post", "read", "round", "conflict", "report", "collect", "close", "selfClaim",
-  "split", "followup", "warn", "start", "continue", "attention", "resume", "summarize",
+  "split", "followup", "warn", "start", "continue", "attention", "resume", "summarize", "rerun",
 ] as const;
 export type FlowAction = (typeof FLOW_ACTIONS)[number];
 
@@ -45,9 +45,13 @@ export const MAX_EVENTS = 400;
 const FOLD_MS = 90_000;
 const FOLDED = new Set<FlowAction>(["read", "deliver"]);
 
-/** The components a run of the mode has, in the order the dashboard shows them. */
-export function componentsOf(mode: CollabMode): RunComponent[] {
-  return mode === "team" ? ["brief", "tasks", "plans", "board", "claims"] : ["split", "contexts", "reports", "summary"];
+/**
+ * The components a run of the mode has, in the order the dashboard shows them. `ci`: a member's PR is followed, so the
+ * run also shows its CI (push, checks, merge).
+ */
+export function componentsOf(mode: CollabMode, ci = false): RunComponent[] {
+  const own: RunComponent[] = mode === "team" ? ["brief", "tasks", "plans", "board", "claims"] : ["split", "contexts", "reports", "summary"];
+  return ci ? [...own, "ci"] : own;
 }
 
 const clip = (text: string | null | undefined, max: number) => {

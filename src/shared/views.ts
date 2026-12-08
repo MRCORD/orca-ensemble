@@ -1,4 +1,5 @@
 // What the panel, the team editor and the run report get from the worker.
+import type { PrCiView } from "./ci";
 import type { RunEvent } from "./flow";
 import type { CollabMode, PromptLanguage, TeamMode } from "./modes";
 import type { Preset, Team } from "./team";
@@ -15,7 +16,7 @@ export interface RunView {
   createdAt: string;
   updatedAt: string;
   brief: { title: string; goal: string; acceptance: string[] } | null;
-  members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; retired: boolean; agent: string | null; model: string | null }[];
+  members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; retired: boolean; agent: string | null; model: string | null; /** Its worktree branch's PR and CI, once the plugin found one. */ pr: PrCiView | null }[];
   tasks: { id: string; title: string; role: string | null; state: "todo" | "doing" | "done" | "dropped"; ownerTitle: string | null; waitingOn: string[]; plan: "pending" | "approved" | "rejected" | null; sentBack: boolean }[];
   posts: { seq: number; round: number; author: string; kind: string; text: string; to: string[]; at: string }[];
   postCount: number;
@@ -40,7 +41,7 @@ export interface RunDetail {
   updatedAt: string;
   brief: { title: string; goal: string; requirements: string[]; acceptance: string[]; constraints: string[]; outOfScope: string[]; userConfirmation: string } | null;
   leadReadSeq: number;
-  members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; result: string | null; collected: boolean; readSeq: number; inboxSeq: number; retired: boolean; dispatchedAt: string; agent: string | null; model: string | null; live: string | null }[];
+  members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; result: string | null; collected: boolean; readSeq: number; inboxSeq: number; retired: boolean; dispatchedAt: string; agent: string | null; model: string | null; live: string | null; /** Its worktree branch's PR and CI, once the plugin found one. */ pr: PrCiView | null }[];
   tasks: { id: string; title: string; detail: string; role: string | null; deps: string[]; waitingOn: string[]; files: string[]; state: "todo" | "doing" | "done" | "dropped"; owner: string | null; ownerTitle: string | null; result: string; plan: { text: string; status: "pending" | "approved" | "rejected"; feedback: string; delivered: boolean } | null; feedback: string; createdBy: string; updatedAt: string }[];
   posts: { seq: number; round: number; author: string; agentId: string; kind: string; text: string; to: string[]; files: string[]; at: string }[];
   claims: { role: string; agentId: string; path: string; at: string }[];
@@ -67,6 +68,8 @@ export interface MemberWorktreeView {
   removed: boolean;
   /** The task's issue: its number, and the link when the task gave a URL. */
   issue: { number: number | null; url: string | null } | null;
+  /** The PR of the member's branch and its CI, once the plugin found one. */
+  pr: PrCiView | null;
 }
 
 /** A lead session as the panel lists it. */

@@ -285,7 +285,8 @@ export const STRINGS = {
     "reports": "Reports",
     "split": "Task split",
     "contexts": "Sub-agent contexts",
-    "summary": "Summary"
+    "summary": "Summary",
+    "ci": "CI"
    },
    "delegationTasks": "Delegated tasks",
    "took": "took {{time}}",
@@ -348,7 +349,9 @@ export const STRINGS = {
     "contexts": "{{count}} sub-agents · {{working}} working",
     "summarized": "batch {{round}} summarized",
     "summaryWaiting": "waiting for the summary",
-    "summaryNone": "no summary yet"
+    "summaryNone": "no summary yet",
+    "ci": "{{prs}} PRs · {{merged}} merged · {{pass}} green · {{pending}} running · {{red}} red",
+    "ciNone": "no PR yet"
    },
    "event": {
     "confirm": "{{from}} confirmed the brief",
@@ -939,7 +942,8 @@ export const STRINGS = {
     "reports": "结果汇报",
     "split": "任务拆分",
     "contexts": "子智能体上下文",
-    "summary": "汇总"
+    "summary": "汇总",
+    "ci": "CI"
    },
    "delegationTasks": "委派任务",
    "took": "用时 {{time}}",
@@ -1002,7 +1006,9 @@ export const STRINGS = {
     "contexts": "{{count}} 个子智能体 · {{working}} 个工作中",
     "summarized": "第 {{round}} 批已汇总",
     "summaryWaiting": "等待汇总",
-    "summaryNone": "还没有汇总"
+    "summaryNone": "还没有汇总",
+    "ci": "{{prs}} 个 PR · {{merged}} 个已合并 · {{pass}} 个通过 · {{pending}} 个运行中 · {{red}} 个失败",
+    "ciNone": "还没有 PR"
    },
    "event": {
     "confirm": "{{from}}确认了需求简报",

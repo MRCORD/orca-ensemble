@@ -24,6 +24,7 @@ export const COMPONENT_ICON: Record<RunComponent, string> = {
   contexts: "boxes",
   reports: "inbox",
   summary: "merge",
+  ci: "merge",
 };
 
 export const pageIcon = (page: ComponentPage) => (page === "flow" ? "activity" : COMPONENT_ICON[page]);
@@ -122,6 +123,12 @@ export function summaryOf(component: RunComponent, run: RunView, pending: Pendin
       if (last?.summarized) return t("flow.summary.summarized", { round: last.round });
       return last && run.members.length && run.members.every((member) => member.state === "done" || member.state === "failed") ? t("flow.summary.summaryWaiting") : t("flow.summary.summaryNone");
     }
+    case "ci": {
+      const prs = run.members.flatMap((member) => (member.pr ? [member.pr] : []));
+      if (!prs.length) return t("flow.summary.ciNone");
+      const count = (verdict: string) => prs.filter((pr) => pr.state === "open" && pr.verdict === verdict).length;
+      return t("flow.summary.ci", { prs: prs.length, merged: prs.filter((pr) => pr.state === "merged").length, pending: count("pending"), pass: count("pass"), red: count("fail") + count("infra") });
+    }
   }
 }
 
@@ -141,7 +148,7 @@ export function overviewOf(run: RunDetail): RunView {
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     brief: run.brief ? { title: run.brief.title, goal: run.brief.goal, acceptance: run.brief.acceptance } : null,
-    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: clip(member.task, 280), retired: member.retired, agent: member.agent ?? null, model: member.model ?? null })),
+    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: clip(member.task, 280), retired: member.retired, agent: member.agent ?? null, model: member.model ?? null, pr: member.pr })),
     tasks: run.tasks.map((task) => ({ id: task.id, title: task.title, role: task.role, state: task.state, ownerTitle: task.ownerTitle, waitingOn: task.waitingOn, plan: task.plan?.status ?? null, sentBack: task.feedback !== "" && task.state !== "done" })),
     posts: run.posts.slice(-40).map((post) => ({ seq: post.seq, round: post.round, author: post.author, kind: post.kind, text: post.text, to: post.to, at: post.at })),
     postCount: run.posts.length,
