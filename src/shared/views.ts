@@ -109,7 +109,7 @@ export interface SessionOverview {
   /** The title of a brief waiting for the person's confirmation. */
   briefWaiting: string | null;
   members: { role: string; agent: string; model?: string; state: string }[];
-  run: { id: string; title: string; status: RunView["status"]; round: number; rounds: number; updatedAt: string; tasks: Record<RunView["tasks"][number]["state"], number> } | null;
+  run: { id: string; title: string; status: RunView["status"]; round: number; rounds: number; updatedAt: string; tasks: Record<RunView["tasks"][number]["state"], number>; /** Its members' PRs: open ones by verdict (red: fail or infra), merged, and all; null when it has none. */ ci: { pending: number; pass: number; red: number; merged: number; total: number } | null } | null;
   runCount: number;
 }
 

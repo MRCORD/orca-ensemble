@@ -1,0 +1,6 @@
+#!/bin/sh
+# A fake `instabox` for tests/gh.test.ts: prints $FAKE_GH_DIR/instabox.out and exits with instabox.code (default 0).
+[ -f "$FAKE_GH_DIR/instabox.out" ] && cat "$FAKE_GH_DIR/instabox.out"
+code=0
+[ -f "$FAKE_GH_DIR/instabox.code" ] && code=$(cat "$FAKE_GH_DIR/instabox.code")
+exit "$code"

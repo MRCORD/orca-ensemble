@@ -157,6 +157,15 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
 export function sessionOverview(lead: LeadView): SessionOverview {
   const tasks: Record<RunView["tasks"][number]["state"], number> = { todo: 0, doing: 0, done: 0, dropped: 0 };
   for (const task of lead.run?.tasks ?? []) tasks[task.state] += 1;
+  let ci: NonNullable<SessionOverview["run"]>["ci"] = null;
+  for (const member of lead.run?.members ?? []) {
+    const pr = member.pr;
+    if (!pr) continue;
+    ci ??= { pending: 0, pass: 0, red: 0, merged: 0, total: 0 };
+    ci.total += 1;
+    if (pr.state === "merged") ci.merged += 1;
+    else if (pr.state === "open") ci[pr.verdict === "fail" || pr.verdict === "infra" ? "red" : pr.verdict] += 1;
+  }
   return {
     terminalId: lead.terminalId,
     teamTitle: lead.teamTitle,
@@ -166,7 +175,7 @@ export function sessionOverview(lead: LeadView): SessionOverview {
     createdAt: lead.createdAt,
     briefWaiting: lead.pendingBrief && !lead.pendingBrief.confirmed ? lead.pendingBrief.brief.title : null,
     members: lead.members.map((member) => ({ role: member.role, agent: member.agent, ...(member.model ? { model: member.model } : {}), state: member.state })),
-    run: lead.run ? { id: lead.run.id, title: lead.run.title, status: lead.run.status, round: lead.run.round, rounds: lead.run.rounds, updatedAt: lead.run.updatedAt, tasks } : null,
+    run: lead.run ? { id: lead.run.id, title: lead.run.title, status: lead.run.status, round: lead.run.round, rounds: lead.run.rounds, updatedAt: lead.run.updatedAt, tasks, ci } : null,
     runCount: lead.runCount,
   };
 }

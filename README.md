@@ -52,6 +52,7 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
   - **Models from Orca**: each model list offers the models Orca's own model picker shows for that agent, the ones of the account or gateway it runs on, with each model's name (for example `group/auto-claude-opus[1m]` · Claude Opus). The effort list follows the chosen model (Codex models that take `ultra` offer it). When Orca has no list for an agent yet, opening the list asks Orca to make one, as its picker does; an agent Orca can't list (not installed or signed in) keeps the plugin's suggestions, and the list says where it came from. Any model id can still be typed.
   - **pi models**: Orca passes pi only a `provider/id` model (`pi --list-models` lists them, with the provider). One provider's model can be written bare (`deepseek-v4.1-flash`) and is completed at start; the editor warns and names the choices otherwise. On an Orca that can't give pi a model at launch (before 1.4.261), a pi member starts in a terminal and the plugin adds pi's own `--model` and `--thinking` to its command line.
 - **Run report**: a full-width tab per run: the data-flow diagram, members, a Kanban task board, the brief, plans, a chat-like team board with read progress, file claims; for delegation the split, sub-agent contexts, reports and summary. **Open in browser** (in the panel, or `orca-ensemble report <lead> --browser`) shows the same live report in a tab of your default browser, served by the plugin on 127.0.0.1 under a random key that changes when Orca restarts; there it can show the run and focus agents in Orca, nothing more.
+- **CI of member PRs**: each worktree member's card shows the required checks of its PR, and the run report has a CI page: state, why a check waits for an instabox box, where a red run failed, and when a human must merge.
 - **All sessions in the browser** (in the panel, or `orca-ensemble sessions --browser`): one live page with a card per session that has not ended, across every workspace: team, workspace, the lead's state, a brief waiting for you, the run's task progress and its members. Each card opens that run's report. Same server and key as the report, and it can only read sessions and focus agents.
 - **`@team` in Orca's own new agent**: start any agent in terminal mode with a first prompt such as
 
@@ -97,6 +98,7 @@ Orca plugins can't give agents new tools, so the plugin puts a command, `agent-t
 - The lead never waits in a command for its members: after handing out work it ends its turn, so its terminal or chat stays free while they work. The plugin messages it when it is needed: every member of a delegation batch has reported, a team round has finished, a plan waits for approval, a member writes to it, or a member waits for you on a permission prompt (it then tells you which one). `agent-team wait` returns at once with what has come in; a notice the lead was too busy for is sent when its turn ends, or by the minute sweep.
 - A member whose turn ends while it still holds a team-mode task (it waits for another member, or for a background command) keeps the task, and its last reply goes on the board as an update, not as "done". The plugin reminds it twice; after that the lead hears which task is still held and wakes the member or gives the task to someone else. The review round starts only once every task is done. `agent-team board '{"task":"T1"}'` (members: `agent-team read`) shows one task in full, with its whole result.
 - Turn ends come from Orca's agent status and, for Claude, its session transcript (`stop_reason: end_turn`), so an agent's idle status while it starts up is not taken for a finished turn.
+- The plugin follows the PR of each worktree member's branch (found by its branch, in the repository of the task's `base` remote) and reads its required checks every sweep. When they finish on the latest commit it messages the lead, so the lead never waits in `gh pr checks --watch`. An infrastructure failure (a lost runner and the like) is rerun once by the plugin itself. PRs a human must merge (lockfiles, CI and deploy config, migrations, env files, agent instruction files, over 1500 changed lines) are flagged, and the lead does not merge them.
 - Team mode's intake can't be skipped: `agent-team kickoff` needs your own words confirming the brief, found in the lead's transcript or on its screen after the brief was recorded, or your **Confirm** in the panel.
 - State lives in `~/.orca-ensemble/<plugin>/` (sessions and runs). It and the socket belong to the plugin's install folder, not to one version, so updating the plugin keeps its sessions, and a running team's agents keep reaching it. The first start of 0.5.15 takes over the sessions an earlier version kept (as a copy), and serves the sockets the agents it started call. Team files live in the project, `.agents/teams/*.team.json`, shared through git. A run report opens on a small link file in `.agents/runs/`, which the plugin keeps out of git.
 
@@ -116,6 +118,7 @@ Orca plugins can't give agents new tools, so the plugin puts a command, `agent-t
 - Node.js on the PATH for the `agent-team` command (Orca's bundled runtime is used as a fallback).
 - Agents in **terminal mode**. Orca's Chat UI sessions don't run launch hooks, so `@team` and `agent-team` work only in terminal agents; the panel always starts terminal agents.
 - Local workspaces. SSH and remote Orca servers are not supported yet.
+- `gh` installed and signed in, for the CI of member PRs. `instabox` is optional: it tells why a check waits.
 - macOS, Linux or Windows. On Windows, set Orca's terminal shell to **Git Bash**: the plugin rewrites an agent's launch command as a POSIX shell command, and `agent-team` is a shell script, so neither runs in PowerShell or cmd yet. An agent that runs its own commands in PowerShell can't use `agent-team` yet either. Agents in WSL workspaces don't get `agent-team`, and the panel doesn't start teams there.
 
 ### Install
@@ -210,6 +213,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
   - **模型来自 Orca**：每个模型下拉列出的是 Orca 自己的模型选择器为该智能体显示的模型，也就是它所用账号或网关接入的模型，并附模型名称（例如 `group/auto-claude-opus[1m]` · Claude Opus）。推理强度跟随所选模型（支持 `ultra` 的 Codex 模型会多出这一档）。Orca 还没有某个智能体的列表时，打开下拉会请 Orca 去列，和它自己的选择器一样；Orca 列不出来的智能体（没装或没登录）保留插件自带的建议值，列表底部会注明来源。也可以直接输入任意模型 id。
   - **pi 的模型**：Orca 只把 `provider/id` 形式的模型交给 pi（`pi --list-models` 里有，前面是 provider）。只有一个 provider 有的模型可以只写模型名（如 `deepseek-v4.1-flash`），启动时自动补全；否则编辑器会提示并列出可选值。在无法在启动时给 pi 指定模型的 Orca（1.4.261 之前）上，pi 成员改用终端启动，插件把 pi 自己的 `--model` 和 `--thinking` 加到它的命令行上。
 - **运行报告**：每次运行一个全宽页面：数据流图、成员、看板式任务板、需求简报、计划审批、带已读进度的聊天式黑板、文件认领；委派模式下是任务拆分、子智能体上下文、结果汇报和汇总。**在浏览器中打开**（面板里，或 `orca-ensemble report <lead> --browser`）在默认浏览器的标签页里显示同一份实时报告，由插件在 127.0.0.1 上提供，地址带一个随机密钥，Orca 重启后会变；在那里只能查看运行和在 Orca 里聚焦智能体。
+- **PR 的 CI**：每个工作树成员的卡片显示它的 PR 要求的检查，运行报告里有一页 CI：状态、检查为什么在等 instabox 机器、红色运行失败在哪里、什么时候必须由人合并。
 - **在浏览器中查看所有会话**（面板里，或 `orca-ensemble sessions --browser`）：一个实时页面，每个未结束的会话一张卡片，覆盖所有工作区：团队、工作区、协调器状态、等待你确认的需求简报、运行的任务进度和成员。每张卡片可打开该次运行的报告。与运行报告用同一个服务和密钥，只能查看会话和聚焦智能体。
 - **在 Orca 自带的新建 agent 里用 `@team`**：以终端模式新建任意 agent，第一条消息这样写：
 
@@ -255,6 +259,7 @@ Orca 插件不能给 agent 加工具，所以插件通过 `agent.launch.before` 
 - 协调器不会停在命令里等成员：派出工作后就结束本轮，成员工作期间它的终端或会话保持空闲。需要它时插件会给它发消息：委派的一批成员都已汇报、团队的一轮结束、有计划待审批、有成员给它留言，或有成员在等你处理权限请求（它会告诉你是哪一个）。`agent-team wait` 立即返回已收到的内容；协调器正忙时错过的通知，会在它这一轮结束或每分钟的巡检时补发。
 - 团队模式下，成员在手上还有任务时结束回合（比如在等别的成员，或在等后台命令），任务仍归它，它的最后回复会作为 update 而不是 done 贴到黑板上。插件会提醒它两次；之后协调器会收到哪个任务还被占着的通知，由它叫醒成员或把任务交给别人。所有任务完成后才进入互评轮。`agent-team board '{"task":"T1"}'`（成员用 `agent-team read`）可读取单个任务的全文和完整结果。
 - 回合结束依据 Orca 的 agent 状态，Claude 还会读取它的会话记录（`stop_reason: end_turn`），不会把启动时的空闲状态误当成完成。
+- 插件按成员分支找到它的 PR（在任务 `base` 远程所在的仓库里），每次巡检都读取 PR 要求的检查。检查在最新提交上结束时，插件给协调器发消息，协调器不必停在 `gh pr checks --watch` 里等。基础设施故障（丢了 runner 之类）插件会自己重跑一次；需要人合并的 PR（锁文件、CI 和部署配置、迁移、环境文件、agent 指令文件、改动超过 1500 行）会被标出，协调器不会自己合并。
 - 团队模式的需求对接不能跳过：`agent-team kickoff` 需要你在简报之后亲口确认的原话（从协调器的会话记录或屏幕里核对），或你在面板里按**确认**。
 - 状态保存在 `~/.orca-ensemble/<plugin>/`。状态和 socket 属于插件的安装目录，而不是某个版本，所以更新插件后会话还在，正在运行的团队的 agent 也仍能连上插件。0.5.15 第一次启动时会接管旧版本保存的会话（复制一份），并继续服务旧版本启动的 agent 所用的 socket。团队文件保存在项目里的 `.agents/teams/*.team.json`，通过 git 共享。运行报告打开的是 `.agents/runs/` 下的小链接文件，插件会把它排除在 git 之外。
 
@@ -274,6 +279,7 @@ Orca 插件不能给 agent 加工具，所以插件通过 `agent.launch.before` 
 - `agent-team` 命令需要 PATH 里有 Node.js（没有时用 Orca 自带的运行时）。
 - agent 使用**终端模式**。Orca 的 Chat UI 会话不经过启动钩子，`@team` 和 `agent-team` 只在终端 agent 里可用；面板启动的总是终端 agent。
 - 仅本地工作区。暂不支持 SSH 和远程 Orca 服务器。
+- 要显示 PR 的 CI，需要安装并登录 `gh`；`instabox` 可选（用来说明检查为什么在排队）。
 - macOS、Linux 或 Windows。在 Windows 上，请把 Orca 的终端 shell 设为 **Git Bash**：插件会把 agent 的启动命令改写成 POSIX shell 命令，而 `agent-team` 是 shell 脚本，两者暂时都无法在 PowerShell 或 cmd 中运行。在 PowerShell 里执行自身命令的 agent 也暂时用不了 `agent-team`。WSL 工作区里的 agent 用不了 `agent-team`，面板也不会在那里启动团队。
 
 ### 安装
