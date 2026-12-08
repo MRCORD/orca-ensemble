@@ -3,12 +3,11 @@
 // component. It never edits the file.
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
-import { componentsOf } from "../shared/flow";
 import type { RunDetail } from "../shared/views";
 import { t } from "./i18n";
 import { AgentAvatar, Badge, Button, Empty, Icon, Spinner, TONE, useNow } from "./kit";
 import { call, orca } from "./orca";
-import { agoText, componentColor, durationText, EventRow, leadIdOf, liveText, memberTone, overviewOf, pageIcon, pageName, PartyTag, SectionTitle, timeText, tint, useWidth, type ComponentPage } from "./run/common";
+import { agoText, componentColor, componentsOfRun, durationText, EventRow, leadIdOf, liveText, memberTone, overviewOf, pageIcon, pageName, PartyTag, SectionTitle, timeText, tint, useWidth, type ComponentPage } from "./run/common";
 import { useRunDetail } from "./run/data";
 import { FlowDiagram } from "./run/diagram";
 import { ComponentBody } from "./run/pages";
@@ -77,7 +76,7 @@ function Report({ runId }: { runId: string }) {
     );
   }
 
-  const pages: ComponentPage[] = [...componentsOf(run.mode), "flow"];
+  const pages: ComponentPage[] = [...componentsOfRun(run), "flow"];
   const current = page && pages.includes(page) ? page : pages[0]!;
   const leadId = leadIdOf(run);
   const open = (next: ComponentPage) => {

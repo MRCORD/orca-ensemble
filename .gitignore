@@ -11,3 +11,5 @@ dev/teams.js
 # Frame scripts: build intermediates, inlined into dist/*.html
 build/frames/
 dist/*.js
+dev/panel.js
+dev/overview.js

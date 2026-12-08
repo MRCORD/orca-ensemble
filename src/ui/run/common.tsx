@@ -1,7 +1,7 @@
 // What every run view shares: component names and icons, how a flow event reads, times and durations, the live summary
 // of a component, and the small widgets (event rows, usage bars, history) each component page ends with.
 import { useLayoutEffect, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { flowTotals, RUN_COMPONENTS, type RunComponent, type RunEvent } from "../../shared/flow";
+import { componentsOf, flowTotals, RUN_COMPONENTS, type RunComponent, type RunEvent } from "../../shared/flow";
 import type { CollabMode } from "../../shared/modes";
 import type { PendingBriefView, RunDetail, RunView } from "../../shared/views";
 import { t } from "../i18n";
@@ -24,7 +24,7 @@ export const COMPONENT_ICON: Record<RunComponent, string> = {
   contexts: "boxes",
   reports: "inbox",
   summary: "merge",
-  ci: "merge",
+  ci: "git-pull-request",
 };
 
 export const pageIcon = (page: ComponentPage) => (page === "flow" ? "activity" : COMPONENT_ICON[page]);
@@ -67,6 +67,12 @@ export function partyName(party: string, members: readonly Member[]): string {
   return members.find((member) => member.agentId === party)?.title ?? party;
 }
 
+/** Whether the run follows a member's PR: it shows the CI component only then, so a run without PRs reads as before. */
+export const hasCi = (run: Pick<RunView, "members" | "events">) => run.members.some((member) => member.pr) || run.events.some((event) => event.component === "ci");
+
+/** The components the run shows, in order. */
+export const componentsOfRun = (run: Pick<RunView, "mode" | "members" | "events">) => componentsOf(run.mode, hasCi(run));
+
 function eventKey(event: RunEvent): string {
   if (event.component === "brief" && event.action === "deliver") return "flow.event.briefDeliver";
   if (event.component === "plans" && event.action === "notify") return "flow.event.plansNotify";
@@ -75,11 +81,12 @@ function eventKey(event: RunEvent): string {
   if (event.component === "split" && event.action === "add") return "flow.event.packetAdd";
   if (event.component === "split" && event.action === "assign") return "flow.event.packetAssign";
   if (event.component === "summary" && event.action === "deliver") return "flow.event.summaryDeliver";
+  if (event.component === "ci") return `flow.event.ci${event.action[0]!.toUpperCase()}${event.action.slice(1)}`;
   return `flow.event.${event.action}`;
 }
 
-/** Events whose sentence already quotes the note. */
-const NOTE_IN_TEXT = new Set(["warn", "start"]);
+/** Events whose sentence already quotes the note. A CI verdict and close do; the other CI events add theirs below. */
+const noteInText = (event: RunEvent) => (event.component === "ci" ? event.action === "verdict" || event.action === "close" : event.action === "warn" || event.action === "start");
 
 export function describeEvent(event: RunEvent, members: readonly Member[]): string {
   // A post addressed to its own author has nowhere else to go; a claim or a read names its own agent on purpose.
@@ -252,7 +259,7 @@ export function PartyTag({ name, tone, pulse, onClick, title }: { name: string; 
 
 export function EventRow({ event, members, mode, now, onOpen, showComponent = true }: { event: RunEvent; members: readonly Member[]; mode: CollabMode; now: number; onOpen?: () => void; showComponent?: boolean }) {
   const [open, setOpen] = useState(false);
-  const note = NOTE_IN_TEXT.has(event.action) ? "" : event.note;
+  const note = noteInText(event) ? "" : event.note;
   // With a place to go, the row opens it; otherwise it opens itself, so a long post or result can be read in full.
   const press = onOpen ?? (note ? () => setOpen((current) => !current) : undefined);
   return (

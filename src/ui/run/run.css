@@ -367,3 +367,12 @@ html.light .r-matrix td { background: color-mix(in srgb, var(--c) calc(var(--w, 
 .r-root.narrow .r-members-row { grid-template-columns: minmax(0, 1fr); }
 .r-root.narrow .r-title { font-size: 17px; }
 @container (max-width: 520px) { .r-two { grid-template-columns: minmax(0, 1fr); } }
+
+/* CI: a member's PR and its required checks. */
+.r-pr-no { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; color: var(--link); text-decoration: none; white-space: nowrap; }
+.r-pr-no:hover { text-decoration: underline; }
+.r-checks { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.r-check { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; text-decoration: none; color: var(--fg); border: 1px solid color-mix(in srgb, var(--tone) 38%, var(--border)); background: color-mix(in srgb, var(--tone) 10%, var(--card)); }
+.r-check > svg { color: var(--tone); }
+a.r-check:hover { background: color-mix(in srgb, var(--tone) 20%, var(--card)); }
+.r-check-time { color: var(--muted-fg); font-variant-numeric: tabular-nums; font-size: 11px; }
