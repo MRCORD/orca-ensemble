@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CI_LOG_TAIL_CHARS, classifyFailure, gateMerge, logTail, noticeKey, verdictOf, type ChangedFile, type CheckBucket, type CheckRow } from "../src/shared/ci";
+import { CI_LOG_TAIL_CHARS, classifyFailure, gateMerge, logTail, instaboxStopOf, instaboxStopTail, noticeDue, noticeKey, NO_CHECKS_AFTER_MS, verdictOf, type ChangedFile, type CheckBucket, type CheckRow } from "../src/shared/ci";
 
 const STATES: Record<CheckBucket, string> = { pass: "SUCCESS", fail: "FAILURE", pending: "IN_PROGRESS", skipping: "SKIPPED", cancel: "CANCELLED" };
 const check = (bucket: CheckBucket, name = "Validate & Test"): CheckRow => ({
@@ -158,10 +158,48 @@ describe("logTail", () => {
 });
 
 describe("noticeKey", () => {
+  const cell = check("pass");
   it("changes with the verdict or the head commit, so each new state is announced once", () => {
-    const first = noticeKey({ headSha: "a1b2c3", verdict: "pending" });
+    const first = noticeKey({ headSha: "a1b2c3", verdict: "pending", checks: [cell] });
     expect(first).toBe("a1b2c3:pending");
-    expect(noticeKey({ headSha: "a1b2c3", verdict: "pass" })).not.toBe(first);
-    expect(noticeKey({ headSha: "d4e5f6", verdict: "pending" })).not.toBe(first);
+    expect(noticeKey({ headSha: "a1b2c3", verdict: "pass", checks: [cell] })).not.toBe(first);
+    expect(noticeKey({ headSha: "d4e5f6", verdict: "pending", checks: [cell] })).not.toBe(first);
+  });
+
+  it("names a pending head without checks apart, so its notice is its own", () => {
+    expect(noticeKey({ headSha: "a1b2c3", verdict: "pending", checks: [] })).toBe("a1b2c3:nochecks");
+  });
+});
+
+describe("noticeDue", () => {
+  const seen = "2026-12-08T10:00:00Z";
+  const at = (ms: number) => Date.parse(seen) + ms;
+  const head = { headSha: "a1b2c3", headSince: seen, notified: null };
+
+  it("tells a finished head once", () => {
+    const done = { ...head, verdict: "fail" as const, checks: [check("fail")] };
+    expect(noticeDue(done, at(0))).toBe(true);
+    expect(noticeDue({ ...done, notified: noticeKey(done) }, at(0))).toBe(false);
+  });
+
+  it("never tells a pending head that has checks, however long it runs", () => {
+    expect(noticeDue({ ...head, verdict: "pending", checks: [check("pending")] }, at(3 * 3600_000))).toBe(false);
+  });
+
+  it("tells a head without checks only after the wait, once", () => {
+    const none = { ...head, verdict: "pending" as const, checks: [] };
+    expect(noticeDue(none, at(NO_CHECKS_AFTER_MS - 1))).toBe(false);
+    expect(noticeDue(none, at(NO_CHECKS_AFTER_MS))).toBe(true);
+    expect(noticeDue({ ...none, notified: noticeKey(none) }, at(NO_CHECKS_AFTER_MS * 2))).toBe(false);
+  });
+});
+
+describe("instaboxStopOf", () => {
+  it("reads the stop a failure was made from, and nothing in an ordinary log", () => {
+    const failure = (logTail: string) => ({ runId: 0, job: "Tests", step: null, link: "", logTail });
+    expect(instaboxStopOf(failure(instaboxStopTail("refused", "starts per hour limit reached")))).toBe("refused");
+    expect(instaboxStopOf(failure(instaboxStopTail("failed", "")))).toBe("failed");
+    expect(instaboxStopOf(failure("FAIL a.test.ts\ninstabox refused the job: x"))).toBeNull();
+    expect(instaboxStopOf(null)).toBeNull();
   });
 });

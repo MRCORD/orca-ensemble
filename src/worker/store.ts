@@ -305,6 +305,14 @@ export class Store {
     });
   }
 
+  /** Sets or clears a member's PR. Serialized with every other index change, so the sweep's write never undoes a concurrent one (or the reverse). */
+  setPr(terminalId: string, pr: PrCi | undefined): Promise<void> {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, pr };
+    });
+  }
+
   addLaunch(launch: PendingLaunch): Promise<void> {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;

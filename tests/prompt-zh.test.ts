@@ -67,7 +67,7 @@ function cases(): Array<[string, string, string]> {
   // api (a1) holds T1 and stopped without finishing it, after its reminders.
   const stalled: Run = { ...plain, tasks: plain.tasks.map((entry, at) => (at === 0 ? { ...entry, state: "doing" as const, owner: "a1", ownerTitle: "api" } : entry)), members: plain.members.map((member) => (member.agentId === "a1" ? { ...member, state: "done" as const, reminders: 2 } : member)) };
   const both = <A extends unknown[]>(label: string, pick: (m: typeof en) => (...args: A) => string, ...args: A): [string, string, string] => [label, pick(en)(...args), pick(zh as unknown as typeof en)(...args)];
-  const ci = (over: Partial<PrCi>): PrCi => ({ number: 7, url: "https://github.com/MRCORD/app/pull/7", repo: "MRCORD/app", headSha: "abcdef1234567890", state: "open", draft: false, checks: [], verdict: "pass", queue: null, failure: null, gate: null, rerunSha: null, notified: null, checkedAt: NOW, ...over });
+  const ci = (over: Partial<PrCi>): PrCi => ({ number: 7, url: "https://github.com/MRCORD/app/pull/7", repo: "MRCORD/app", headSha: "abcdef1234567890", state: "open", draft: false, checks: [], verdict: "pass", queue: null, failure: null, gate: null, rerunSha: null, notified: null, headSince: NOW, checkedAt: NOW, ...over });
   const failure = { runId: 555, job: "Checks", step: "Run tests", link: "https://github.com/MRCORD/app/actions/runs/555/job/1", logTail: "FAIL a.test.ts\nexpected 1" };
   const item = (over: Partial<PrCi>) => [{ title: "auth", branch: "member/auth", pr: ci(over) }];
   return [
@@ -109,6 +109,8 @@ function cases(): Array<[string, string, string]> {
     both("ciNoticePrompt (red)", (m) => m.ciNoticePrompt, item({ verdict: "fail", failure })),
     both("ciNoticePrompt (infrastructure, failed again)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure, rerunSha: "abcdef1234567890" })),
     both("ciNoticePrompt (infrastructure, not rerun)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure })),
+    both("ciNoticePrompt (instabox refused the job)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure: { ...failure, runId: 0, step: null, logTail: "instabox refused the job: starts per hour limit reached" } })),
+    both("ciNoticePrompt (no checks reported)", (m) => m.ciNoticePrompt, item({ verdict: "pending" })),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
   ];
 }

@@ -109,7 +109,7 @@ describe("the member rules of a worktree task", () => {
 });
 
 function pr(over: Partial<PrCi>): PrCi {
-  return { number: 7, url: "https://github.com/MRCORD/app/pull/7", repo: "MRCORD/app", headSha: "abcdef1234567890", state: "open", draft: false, checks: [], verdict: "pass", queue: null, failure: null, gate: null, rerunSha: null, notified: null, checkedAt: "2026-12-08T00:00:00.000Z", ...over };
+  return { number: 7, url: "https://github.com/MRCORD/app/pull/7", repo: "MRCORD/app", headSha: "abcdef1234567890", state: "open", draft: false, checks: [], verdict: "pass", queue: null, failure: null, gate: null, rerunSha: null, notified: null, headSince: "2026-12-08T00:00:00.000Z", checkedAt: "2026-12-08T00:00:00.000Z", ...over };
 }
 const FAILURE = { runId: 555, job: "Checks", step: "Run tests", link: "https://github.com/MRCORD/app/actions/runs/555/job/1", logTail: "FAIL a.test.ts\nexpected 1" };
 
@@ -154,6 +154,20 @@ describe.each([["en", en], ["zh", zh]] as const)("the CI notice of a PR in %s", 
     expect(again).not.toContain("gh run rerun");
     expect(refused).toContain("gh run rerun 555 --failed");
     for (const text of [again, refused]) expect(text).toContain(FAILURE.link);
+  });
+
+  it("says why when instabox refused the job: no automatic rerun, the cause named", () => {
+    const text = notice({ verdict: "infra", failure: { runId: 0, job: "Checks", step: null, link: "https://github.com/MRCORD/app/actions/runs/555/job/1", logTail: "instabox refused the job: starts per hour limit reached" } });
+    expect(text).toContain("starts per hour limit reached");
+    expect(text).toContain("gh run rerun <run> --failed");
+    expect(text).toContain(prompts === en ? "refused" : "拒绝");
+  });
+
+  it("tells a head that no check reported on, and never claims the checks are running", () => {
+    const text = notice({ verdict: "pending", checks: [] });
+    expect(text).toContain("abcdef1");
+    expect(text).toMatch(prompts === en ? /path filters/ : /路径过滤/);
+    expect(text).not.toMatch(/still running|仍在运行/);
   });
 
   it("covers several PRs in one message", () => {
