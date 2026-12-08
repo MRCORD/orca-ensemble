@@ -38,6 +38,21 @@
       request: async (name, input) => {
         await new Promise((resolve) => setTimeout(resolve, 60));
         if (name === "api.runDetail") return fixtures[input.runId] ? JSON.parse(JSON.stringify(fixtures[input.runId])) : null;
+        if (name === "api.overview") {
+          // One session card per fixture run (the CI demo first), with the counts the worker would send.
+          const sessions = [fixtures.RCIDEMO001, ...Object.values(fixtures).slice(-3)].filter(Boolean).map((run) => {
+            const prs = run.members.flatMap((member) => (member.pr ? [member.pr] : []));
+            const open = (verdict) => prs.filter((pr) => pr.state === "open" && pr.verdict === verdict).length;
+            const count = (state) => run.tasks.filter((task) => task.state === state).length;
+            return {
+              terminalId: `term_${run.id}`, teamTitle: "Demo team", workspaceName: "fudis-web", state: "working", mode: run.mode, createdAt: run.createdAt, briefWaiting: null,
+              members: run.members.map((member) => ({ role: member.role, agent: member.agent || "claude", model: member.model || undefined, state: member.state })),
+              run: { id: run.id, title: run.title, status: run.status, round: run.round, rounds: run.rounds, updatedAt: run.updatedAt, tasks: { todo: count("todo"), doing: count("doing"), done: count("done"), dropped: count("dropped") }, ci: prs.length ? { pending: open("pending"), pass: open("pass"), red: open("fail") + open("infra"), merged: prs.filter((pr) => pr.state === "merged").length, total: prs.length } : null },
+              runCount: 1,
+            };
+          });
+          return { sessions };
+        }
         if (name === "api.focus") { window.__focused.push(input.terminalId); return { ok: true }; }
         throw new Error(`fake orca: no handler for ${name}`);
       },

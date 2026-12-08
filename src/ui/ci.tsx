@@ -81,17 +81,14 @@ export function PrLine({ pr }: { pr: PrCiView }) {
   );
 }
 
-/** "2 running · 1 red": a run's PRs counted for the sessions overview; null when it has none. */
-export function ciCounts(prs: readonly PrCiView[]): string | null {
-  if (!prs.length) return null;
-  const open = (verdict: PrCiView["verdict"]) => prs.filter((pr) => pr.state === "open" && pr.verdict === verdict).length;
-  const merged = prs.filter((pr) => pr.state === "merged").length;
+/** "CI: 2 running · 1 red": a run's PR counts for the sessions overview. */
+export function ciCounts(ci: { pending: number; pass: number; red: number; merged: number; total: number }): string {
   const parts = [
-    [open("pending"), "ci.count.running"],
-    [open("pass"), "ci.count.green"],
-    [open("fail") + open("infra"), "ci.count.red"],
-    [merged, "ci.count.merged"],
+    [ci.pending, "ci.count.running"],
+    [ci.pass, "ci.count.green"],
+    [ci.red, "ci.count.red"],
+    [ci.merged, "ci.count.merged"],
   ] as const;
   const text = parts.flatMap(([count, key]) => (count ? [t(key, { count })] : [])).join(" · ");
-  return t("ci.count.line", { counts: text || t("ci.count.none", { count: prs.length }) });
+  return t("ci.count.line", { counts: text || t("ci.count.none", { count: ci.total }) });
 }
