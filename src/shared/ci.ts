@@ -107,3 +107,168 @@ export function prCiView(pr: PrCi): PrCiView {
     checkedAt: pr.checkedAt,
   };
 }
+
+/**
+ * The verdict of the head commit's required checks, before any failure is read. A check still running or waiting for a
+ * runner keeps the verdict pending even when another already failed: the failure may be the machine's, and the lead
+ * must not act on it yet. A skipped check counts as passed. "infra" is not decided here: classifyFailure reads the log.
+ */
+export function verdictOf(checks: CheckRow[]): CiVerdict {
+  if (checks.length === 0) return "pending";
+  if (checks.some((check) => check.bucket === "pending")) return "pending";
+  if (checks.some((check) => check.bucket === "fail" || check.bucket === "cancel")) return "fail";
+  return "pass";
+}
+
+/**
+ * Log lines that GitHub or the runner writes when the machine, not the code, stopped a job. A job that fails with one of
+ * these is retried once, never reported to the lead as a bug in the change.
+ */
+export const RUNNER_LOSS_MARKERS: readonly string[] = [
+  // The host stopped the runner while the job ran (preempted or scaled in).
+  "The runner has received a shutdown signal",
+  // The runner's connection to GitHub dropped mid-job, so the job's result is unknown.
+  "lost communication with the server",
+  // The runner's worker process crashed before it could report its steps.
+  "Runner.Worker",
+  // The machine's disk filled up; the tests did not fail on their own.
+  "No space left on device",
+];
+
+/** Conclusions that mean the job never ran to a result: cancelled, timed out, or refused before it started. */
+const INFRA_CONCLUSIONS: readonly string[] = ["cancelled", "timed_out", "startup_failure"];
+
+/**
+ * Whether a red job failed for the machine's reasons ("infra") or for the code's ("test"). Infra when the job never
+ * reached its steps, when only runner setup failed, when the job waits in a queue, or when its log shows a runner loss.
+ * Anything else is the change's own failure: a test, a typecheck or a build.
+ */
+export function classifyFailure(input: {
+  conclusion: string;
+  failedSteps: string[];
+  logTail: string;
+  queueReason: string | null;
+}): "infra" | "test" {
+  if (INFRA_CONCLUSIONS.includes(input.conclusion)) return "infra";
+  if (input.failedSteps.length === 0) return "infra";
+  if (input.failedSteps.every((step) => step === "Set up job")) return "infra";
+  if (input.queueReason !== null) return "infra";
+  if (RUNNER_LOSS_MARKERS.some((marker) => input.logTail.includes(marker))) return "infra";
+  return "test";
+}
+
+/**
+ * Files only a human may approve, whatever the change's size: lockfiles, CI and deploy config, database migrations, secrets,
+ * and the agent instruction files. A bot that approves a change touching these would ship changes to what runs or deploys.
+ */
+export const DEFAULT_HUMAN_ONLY: readonly string[] = [
+  "**/pnpm-lock.yaml",
+  "**/package-lock.json",
+  "**/yarn.lock",
+  "**/bun.lock",
+  "**/bun.lockb",
+  "**/Cargo.lock",
+  "**/uv.lock",
+  "**/poetry.lock",
+  ".github/**",
+  "**/wrangler.jsonc",
+  "**/wrangler.json",
+  "**/wrangler.toml",
+  "**/wrangler.config.ts",
+  "**/cloudflare.config.ts",
+  "**/migrations/**",
+  "**/drizzle/**",
+  "scripts/ci*",
+  "scripts/*deploy*",
+  "scripts/sync-secrets*",
+  "scripts/sync-env*",
+  "**/.env*",
+  "**/.dev.vars*",
+  ".infisical.json",
+  "**/CLAUDE.md",
+  "**/AGENTS.md",
+  ".claude/**",
+  ".agents/**",
+  ".mcp.json",
+];
+
+/** A change larger than this (additions plus deletions) is too big for the lead to merge without a human reading it. */
+export const MAX_CHANGED_LINES = 1500;
+
+/** GitHub lists at most 3000 files of a PR, so a PR that big cannot be checked in full and is never merged by the lead. */
+const MAX_LISTED_FILES = 3000;
+
+/** How many human-only paths a gate reason names before it says "and N more". */
+const MAX_NAMED_PATHS = 10;
+
+function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?"; // `**/` matches zero or more whole directories
+        } else re += ".*";
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** The human-only globs compiled once: gateMerge runs on every PR the lead checks. */
+const HUMAN_ONLY_PATTERNS = DEFAULT_HUMAN_ONLY.map(globToRegExp);
+
+/** One file of a PR as GitHub lists it. `previousPath` is set for a rename, which touches the old path too. */
+export interface ChangedFile {
+  path: string;
+  previousPath?: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * Whether the lead may merge this PR itself, given its changed files. A PR is gated when it is too large to list in full,
+ * when it touches a human-only path (a rename counts on both its old and new path), or when it changes more than
+ * MAX_CHANGED_LINES lines. The reasons are shown to the user, so they name the paths and the numbers.
+ */
+export function gateMerge(files: ChangedFile[]): MergeGate {
+  const reasons: string[] = [];
+  if (files.length >= MAX_LISTED_FILES) reasons.push(`${files.length}+ files changed: too large to merge without a human`);
+  const humanOnly = files
+    .flatMap((file) => (file.previousPath ? [file.path, file.previousPath] : [file.path]))
+    .filter((path, i, all) => all.indexOf(path) === i && HUMAN_ONLY_PATTERNS.some((pattern) => pattern.test(path)));
+  if (humanOnly.length) {
+    const shown = humanOnly.slice(0, MAX_NAMED_PATHS).map((path) => `\`${path}\``).join(", ");
+    const more = humanOnly.length > MAX_NAMED_PATHS ? ` and ${humanOnly.length - MAX_NAMED_PATHS} more` : "";
+    reasons.push(`touches files only a human may approve: ${shown}${more}`);
+  }
+  const changed = files.reduce((total, file) => total + file.additions + file.deletions, 0);
+  if (changed > MAX_CHANGED_LINES) reasons.push(`${changed} changed lines, over the ${MAX_CHANGED_LINES}-line ceiling`);
+  return { ok: reasons.length === 0, reasons };
+}
+
+/** Strips terminal colour and cursor codes, which GitHub's raw logs keep and which a reader of the report cannot use. */
+const ANSI_CONTROL = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+/**
+ * The end of a job log, cleaned for the report: ANSI codes removed first, so the length counts what the reader sees, then
+ * the last `max` characters kept, since a failure is at the end. A cut log starts with a note saying so.
+ */
+export function logTail(text: string, max = CI_LOG_TAIL_CHARS): string {
+  const plain = text.replace(ANSI_CONTROL, "");
+  if (plain.length <= max) return plain;
+  const note = "[... truncated ...]\n";
+  return note + plain.slice(plain.length - (max - note.length));
+}
+
+/**
+ * The key the plugin uses to tell the lead about a PR's CI state once: a new head commit or a new verdict is news,
+ * the same pair seen again is not.
+ */
+export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict">): string {
+  return `${pr.headSha}:${pr.verdict}`;
+}
