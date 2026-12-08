@@ -2,12 +2,14 @@
 // timeline with an inbox column, card grids) or the sidebar (stacked lists). Each page ends with who uses the component
 // and its history (see ComponentBody).
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { componentsOf, flowTotals, type RunComponent, type RunEvent } from "../../shared/flow";
+import type { PrCiView } from "../../shared/ci";
+import { flowTotals, type RunComponent, type RunEvent } from "../../shared/flow";
 import type { PendingBriefView, RunDetail } from "../../shared/views";
 import { t } from "../i18n";
-import { AgentAvatar, Badge, Button, Chip, Empty, Icon, TONE } from "../kit";
+import { BUCKET_TONE, checkTime, ExtLink, prStatus, STATUS_TONE, StatusChip } from "../ci";
+import { AgentAvatar, Badge, Button, Chip, Dot, Empty, Icon, TONE } from "../kit";
 import {
-  aboutText, agoText, Bullets, COMPONENT_ICON, componentColor, componentName, durationText, EventRow, Field, History, liveText, LongText, memberTone, partyName, PartyTag, SectionTitle, tint, Usage, type ComponentPage,
+  aboutText, agoText, Bullets, COMPONENT_ICON, componentColor, componentName, componentsOfRun, durationText, EventRow, Field, History, liveText, LongText, memberTone, partyName, PartyTag, SectionTitle, tint, Usage, type ComponentPage,
 } from "./common";
 
 type Task = RunDetail["tasks"][number];
@@ -785,6 +787,67 @@ export function SummaryPage({ run, now }: PageProps) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// CI
+
+/** One required check as a chip: its state, a link to its run, and how long it ran or has been running. */
+function CheckChip({ check, now }: { check: PrCiView["checks"][number]; now: number }) {
+  const tone = BUCKET_TONE[check.bucket];
+  const time = checkTime(check, now);
+  const body = (
+    <>
+      {check.bucket === "pending" ? <Dot tone={tone} live /> : check.bucket === "pass" ? <Icon name="check" size={11} /> : check.bucket === "fail" || check.bucket === "cancel" ? <Icon name="x" size={11} /> : <Dot tone={tone} />}
+      <span className="ellipsis">{check.name}</span>
+      {time !== null ? <span className="r-check-time">{durationText(time)}</span> : null}
+    </>
+  );
+  const title = `${check.name}: ${t(`ci.bucket.${check.bucket}`)}`;
+  return check.link ? <ExtLink url={check.link} className="r-check" title={title} style={{ "--tone": tone } as CSSProperties}>{body}</ExtLink> : <span className="r-check" title={title} style={{ "--tone": tone } as CSSProperties}>{body}</span>;
+}
+
+/** CI: one card per member PR, with the required checks of its head commit, what waits or failed, and who must merge. */
+export function CiPage({ run, now, onFocusAgent }: PageProps) {
+  const rows = run.members.flatMap((member) => (member.pr ? [{ member, pr: member.pr }] : []));
+  if (!rows.length) return <Empty icon="git-pull-request">{t("ci.none")}</Empty>;
+  return (
+    <div className="stack" style={{ "--gap": "12px" } as CSSProperties}>
+      {rows.map(({ member, pr }) => {
+        const { tone, pulse } = memberTone(member, member.live);
+        const failure = pr.failure;
+        const open = pr.state === "open";
+        return (
+          <article key={member.agentId} className={`r-rcard${member.retired ? " retired" : ""}`} style={tint(STATUS_TONE[prStatus(pr)])}>
+            <header className="r-rcard-head">
+              <PartyTag name={member.title} tone={tone} pulse={pulse} onClick={onFocusAgent ? () => onFocusAgent(member.agentId) : undefined} />
+              <ExtLink url={pr.url} className="r-pr-no" title={`${pr.repo} · ${t("ci.open")}`}><Icon name="git-pull-request" size={12} />#{pr.number}<Icon name="external" size={11} /></ExtLink>
+              <span className="tiny mono muted" title={pr.headSha}>{t("ci.head", { sha: pr.headSha.slice(0, 7) })}</span>
+              <span className="grow" />
+              {pr.reran ? <Badge tone="var(--info)"><Icon name="refresh" size={11} />{t("ci.reran")}</Badge> : null}
+              <Badge tone={open && !pr.draft ? TONE.idle : STATUS_TONE[prStatus(pr)]}>{t(`ci.state.${open && pr.draft ? "draft" : pr.state}`)}</Badge>
+              {open ? <StatusChip pr={pr} /> : null}
+            </header>
+            {pr.checks.length ? <div className="r-checks">{pr.checks.map((check) => <CheckChip key={check.name} check={check} now={now} />)}</div> : <div className="r-empty-line">{t("ci.noChecks")}</div>}
+            {open && pr.verdict === "pending" && pr.queue ? <Callout icon="hourglass" tone={TONE.working}>{t("ci.queue", { reason: pr.queue })}</Callout> : null}
+            {open && failure ? (
+              <Callout icon="alert" tone={pr.verdict === "infra" ? "var(--info)" : TONE.attention}>
+                <ExtLink url={failure.link}>{failure.step ? t("ci.failedStep", { job: failure.job, step: failure.step }) : t("ci.failedIn", { job: failure.job })}</ExtLink>
+                {pr.reran ? <div className="tiny muted">{t("ci.rerunHint")}</div> : null}
+              </Callout>
+            ) : null}
+            {open && pr.humanMerge ? (
+              <Callout icon="user" tone={TONE.working}>
+                <b>{t("ci.humanMerge")}</b>
+                <Bullets items={pr.humanMerge} />
+              </Callout>
+            ) : null}
+            <div className="tiny muted">{t("ci.checked", { ago: agoText(pr.checkedAt, now) })}</div>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // All flows
 
 const PARTY_ORDER = (party: string) => (party === "user" ? 0 : party === "lead" ? 1 : party === "plugin" ? 3 : 2);
@@ -849,7 +912,7 @@ function FlowMatrix({ run, components, focus, onFocus }: { run: RunDetail; compo
 
 export function FlowPage({ run, now, wide }: PageProps) {
   const [component, setComponent] = useState<RunComponent | null>(null);
-  const components = componentsOf(run.mode);
+  const components = componentsOfRun(run);
   const events = run.events.filter((event) => component === null || event.component === component);
   return (
     <div className="stack" style={{ "--gap": "12px" } as CSSProperties}>
@@ -884,6 +947,7 @@ export function ComponentBody({ run, page, now, wide, onFocusAgent }: PageProps 
       case "contexts": return <ContextsPage {...props} />;
       case "reports": return <ReportsPage {...props} />;
       case "summary": return <SummaryPage {...props} />;
+      case "ci": return <CiPage {...props} />;
       case "flow": return <FlowPage {...props} />;
     }
   })();

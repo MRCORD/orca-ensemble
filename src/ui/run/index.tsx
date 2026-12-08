@@ -1,11 +1,10 @@
 // The run's collaboration components for the panel and the run report: the compact overview (participants, component
 // cards, the latest flows) and one component's page.
 import { useRef, useState, type CSSProperties } from "react";
-import { componentsOf } from "../../shared/flow";
 import type { PendingBriefView, RunView } from "../../shared/views";
 import { t } from "../i18n";
 import { Button, Chip, Empty, Icon, Spinner, useNow } from "../kit";
-import { componentColor, EventRow, pageIcon, pageName, SectionTitle, tint, useWidth, type ComponentPage } from "./common";
+import { componentColor, componentsOfRun, EventRow, pageIcon, pageName, SectionTitle, tint, useWidth, type ComponentPage } from "./common";
 import { useRunDetail } from "./data";
 import { FlowDiagram } from "./diagram";
 import { ComponentBody, PendingBrief } from "./pages";
@@ -64,7 +63,7 @@ export function ComponentDetail({ runId, page, compact, onBack, onOpen, onFocusA
   const width = useWidth(box);
   const wide = !compact && width >= 760;
   const mode = run?.mode ?? "team";
-  const siblings: ComponentPage[] = run ? [...componentsOf(run.mode), "flow"] : [];
+  const siblings: ComponentPage[] = run ? [...componentsOfRun(run), "flow"] : [];
   return (
     <div ref={box} className={`r-detail${compact ? " compact" : ""}`}>
       <header className="r-detail-head">

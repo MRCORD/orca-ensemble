@@ -29,6 +29,7 @@
   --c-contexts: #84cc16;
   --c-reports: #22d3ee;
   --c-summary: #e879f9;
+  --c-ci: #fb923c;
   color-scheme: light dark;
 }
 html.light { color-scheme: light; --ok: #18794e; --warn: #ad5700; --bad: #cd2b31; }

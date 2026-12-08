@@ -2,11 +2,11 @@
 // them as lines (an arrow shows where the data goes; a moving dot, a flow of the last 30 seconds). Narrow, it stacks the
 // participants as chips above the component cards and draws no lines.
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { componentsOf, type RunComponent, type RunEvent } from "../../shared/flow";
+import type { RunComponent, RunEvent } from "../../shared/flow";
 import type { PendingBriefView, RunView } from "../../shared/views";
 import { t } from "../i18n";
 import { AgentAvatar, Icon, TONE } from "../kit";
-import { agoText, COMPONENT_ICON, componentColor, componentName, describeEvent, LIVE_MS, liveText, memberTone, partyName, summaryOf, tint, useWidth, type ComponentPage } from "./common";
+import { agoText, COMPONENT_ICON, componentColor, componentName, componentsOfRun, describeEvent, LIVE_MS, liveText, memberTone, partyName, summaryOf, tint, useWidth, type ComponentPage } from "./common";
 
 type Link = { party: string; component: RunComponent; direction: "in" | "out"; count: number; live: boolean };
 
@@ -68,7 +68,7 @@ export function FlowDiagram({ run, pending, now, live, leadId, selected, onOpen,
   const width = useWidth(outer);
   const stacked = width > 0 && width < stackBelow;
   const withAside = !!aside && width >= 1080;
-  const components = componentsOf(run.mode);
+  const components = componentsOfRun(run);
   const recent = useMemo(() => run.events.slice(-span), [run.events, span]);
   const parties = partiesOf(run, recent);
   const links = linksOf(recent, new Set(parties), now);
