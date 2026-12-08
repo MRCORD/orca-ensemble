@@ -129,6 +129,7 @@ function failed(what: string, r: Ran): GhError {
   return new GhError("gh-failed", `${what}: ${(r.stderr || r.stdout).trim().split("\n")[0] || (r.code === null ? "gh timed out or could not start" : `exit ${r.code}`)}`);
 }
 
+/** Parsed JSON, or undefined when it is not JSON; the callers check the shape they need. */
 function parseJson(text: string): any {
   try {
     return JSON.parse(text);
@@ -233,28 +234,49 @@ function tailOf(text: string, max: number): string {
   return nl >= 0 && nl < cut.length - 1 ? cut.slice(nl + 1) : cut;
 }
 
-interface RunJobs {
-  jobs?: { name: string; conclusion: string; url: string; steps?: { name: string; conclusion: string }[] }[];
+interface RunJob {
+  databaseId?: number;
+  name: string;
+  conclusion: string;
+  url: string;
+  steps?: { name: string; conclusion: string }[];
 }
 
-/** The first failed job of a run (a cancelled one only when none failed), its failed steps and the end of its log; null when no job failed. */
+const failedStepsOf = (job: RunJob) => (job.steps ?? []).filter((s) => FAILED_STEP[s.conclusion]).map((s) => s.name);
+
+/** The "Fail unless every job succeeded" job of a gate: its only failed step says another job failed, and nothing about why. */
+const isGate = (job: RunJob) => {
+  const steps = failedStepsOf(job);
+  return steps.length > 0 && steps.every((name) => /^fail unless/i.test(name));
+};
+
+/**
+ * The first failed job of a run that is not the gate (the gate only when nothing else failed; a cancelled job only when
+ * none failed), its failed steps and the end of its log; null when no job failed.
+ */
 export async function failureOf(repo: string, runId: number): Promise<RunFailure | null> {
   const view = await gh(["run", "view", String(runId), "-R", repo, "--json", "jobs"]);
-  const parsed: RunJobs | undefined = view.code === 0 ? parseJson(view.stdout) : undefined; // gh's own JSON, checked below
+  const parsed: { jobs?: RunJob[] } | undefined = view.code === 0 ? parseJson(view.stdout) : undefined; // gh's own JSON, checked below
   if (!parsed || !Array.isArray(parsed.jobs)) throw failed("gh run view", view);
-  const job = parsed.jobs.find((j) => FAILED[j.conclusion]) ?? parsed.jobs.find((j) => j.conclusion === "cancelled");
+  const failedJobs = parsed.jobs.filter((j) => FAILED[j.conclusion]);
+  const job = failedJobs.find((j) => !isGate(j)) ?? failedJobs[0] ?? parsed.jobs.find((j) => j.conclusion === "cancelled");
   if (!job) return null;
-  const log = await gh(["run", "view", String(runId), "-R", repo, "--log-failed"], GH_LOG_TIMEOUT_MS, LOG_BUFFER);
-  // The log of every failed job is one stream, each line led by its job name; keep this job's lines when there are some. A
-  // log that outgrew the buffer still has what was read, and its end is what matters.
-  const lines = log.stdout.split("\n");
-  const own = lines.filter((line) => line.startsWith(`${job.name}\t`));
+  // The log of that job alone: the run-level log ends with the gate's noise, and the failure sits further up. Logs that
+  // expired ("log not found") are an empty tail, and a log that outgrew the buffer still has what was read.
+  let lines: string[] = [];
+  if (job.databaseId) lines = (await gh(["run", "view", String(runId), "-R", repo, "--log-failed", "--job", String(job.databaseId)], GH_LOG_TIMEOUT_MS, LOG_BUFFER)).stdout.split("\n");
+  if (!lines.some(Boolean)) {
+    // Without a job id, or when the job's own log is empty: the run's failed logs, each line led by its job name.
+    const all = (await gh(["run", "view", String(runId), "-R", repo, "--log-failed"], GH_LOG_TIMEOUT_MS, LOG_BUFFER)).stdout.split("\n");
+    const own = all.filter((line) => line.startsWith(`${job.name}\t`));
+    lines = own.length ? own : all;
+  }
   return {
     job: job.name,
     conclusion: job.conclusion,
-    failedSteps: (job.steps ?? []).filter((s) => FAILED_STEP[s.conclusion]).map((s) => s.name),
+    failedSteps: failedStepsOf(job),
     link: job.url,
-    logTail: tailOf((own.length ? own : lines).join("\n").trimEnd(), LOG_TAIL_CHARS),
+    logTail: tailOf(lines.join("\n").trimEnd(), LOG_TAIL_CHARS),
   };
 }
 
@@ -276,14 +298,34 @@ export async function prFiles(repo: string, pr: number): Promise<{ path: string;
   return parsed.files.map((f) => ({ path: String(f.path), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }));
 }
 
+interface InstaboxJob {
+  repo?: string;
+  commit?: string;
+  state?: string;
+  conclusion?: string;
+  reason?: string;
+}
+
+/** Conclusions of a job instabox refused or ended without running it, where `reason` explains why. */
+const REFUSED: Record<string, true> = { failure: true, cancelled: true, startup_failure: true };
+
 /**
- * Why a job of this repo and commit waits or was refused, from `instabox ci`. The human table has a REASON column for it
- * (the docs say "each job has its state and, when it waits or was refused, the reason"), but `instabox ci --json` is not
- * documented and, observed on 0.8.445, every job of the org was completed, so no job carried a reason and its field name
- * could not be seen: the jobs have only id, repo, workflow, job, labels, size, state, conclusion, branch, commit, actor and
- * timestamps. Rather than guess a field this returns null ("no queue reason"). Once a waiting job has been observed, read its
- * field from `jobs.find(j => j.repo === repo && j.commit === sha)` here; `findCli("instabox")` locates the CLI.
+ * Why a job of this repo and commit waits or was refused, from `instabox ci --json` (an object with `jobs`, newest first).
+ * The field is `reason`, from instabox's OpenAPI schema (GitHubJob.reason: "Why the job waits, was refused or failed";
+ * left out when empty). It comes from that schema, not from an observed job: every job `instabox ci --json` listed here was
+ * completed and none had a reason. A job that has not completed gives its reason; a completed one only when its conclusion
+ * is not a success (refused, cancelled or failed). Null when instabox is missing or fails, or no job of that commit has one.
  */
-export async function queueReason(_repo: string, _sha: string): Promise<string | null> {
+export async function queueReason(repo: string, sha: string): Promise<string | null> {
+  const file = await findCli("instabox");
+  if (!file) return null;
+  const r = await run(file, ["ci", "--json"], GH_TIMEOUT_MS, BUFFER);
+  const parsed: { jobs?: InstaboxJob[] } | undefined = r.code === 0 ? parseJson(r.stdout) : undefined;
+  if (!parsed || !Array.isArray(parsed.jobs)) return null;
+  const same = (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase();
+  for (const job of parsed.jobs) {
+    if (!job.reason || !same(job.repo, repo) || !same(job.commit, sha)) continue;
+    if (job.state !== "completed" || (job.conclusion !== undefined && REFUSED[job.conclusion])) return job.reason;
+  }
   return null;
 }
