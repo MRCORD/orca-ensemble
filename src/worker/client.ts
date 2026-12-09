@@ -207,6 +207,7 @@ function reportLines(run: RunDetail): string[] {
   for (const member of run.members) {
     lines.push(`  ${member.title} (${member.role}, ${member.agent ?? "?"}${member.model ? `/${member.model}` : ""}) ${member.state}${member.result ? `\n    ${member.result.replace(/\n/g, "\n    ")}` : ""}`);
     if (member.pr) lines.push(`    PR ${prText(member.pr, false)}`);
+    if (member.ciError) lines.push(`    CI can't be followed: ${member.ciError}`);
   }
   return lines;
 }
