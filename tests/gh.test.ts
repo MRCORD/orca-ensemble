@@ -3,9 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noGhPath } from "./no-gh-path";
 import { failureOf, branchHints, findCli, findPr, ghStatus, GhError, instaboxJobs, lookup, parseGithubRemote, prChecks, prFiles, prView, queueStatus, repoOfRemote, requiredChecks, rerunFailed, resetCliCache, runIdOf } from "../src/worker/gh";
 
 const FAKE_BIN = join(__dirname, "fake-gh");
+const NO_GH = noGhPath();
 const savedPath = process.env.PATH;
 const savedExtra = lookup.extraDirs;
 let dir: string;
@@ -323,7 +325,7 @@ describe("prFiles", () => {
 
 describe("gh missing or signed out", () => {
   it("names a missing gh", async () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     resetCliCache();
     expect(await ghStatus()).toMatchObject({ ok: false, reason: "gh-missing" });
     await expect(findPr("o/r", "b", "2026-01-01T00:00:00Z")).rejects.toMatchObject({ reason: "gh-missing" });
@@ -331,7 +333,7 @@ describe("gh missing or signed out", () => {
   });
 
   it("does not remember a missing CLI: one installed later is found by the next call", async () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     expect(await findCli("gh")).toBeNull();
     process.env.PATH = `${FAKE_BIN}:/usr/bin:/bin`;
     expect(await findCli("gh")).toBe(join(FAKE_BIN, "gh"));
@@ -372,7 +374,7 @@ describe("gh missing or signed out", () => {
   });
 
   it("finds gh in an install folder that is not on PATH", async () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     lookup.extraDirs = [FAKE_BIN];
     resetCliCache();
     say("auth_status", "", 0);
@@ -452,7 +454,7 @@ describe("queueStatus", () => {
   it("is null without instabox, and throws instabox's message when it fails", async () => {
     writeFileSync(join(dir, "instabox.code"), "1");
     await expect(instaboxJobs()).rejects.toMatchObject({ reason: "gh-failed", message: expect.stringContaining("instabox ci --json") });
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     resetCliCache();
     expect(await instaboxJobs()).toBeNull();
     expect(await queueStatus("o/r", "abc123")).toBeNull();

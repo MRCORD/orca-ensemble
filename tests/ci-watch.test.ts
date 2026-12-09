@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noGhPath } from "./no-gh-path";
 import { createRun, updateMember, upsertMember } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
@@ -61,6 +62,7 @@ class FakeOrca extends OrcaAdapter {
 }
 
 const FAKE_BIN = join(__dirname, "fake-gh");
+const NO_GH = noGhPath();
 const savedPath = process.env.PATH;
 const savedExtra = lookup.extraDirs;
 const T0 = Date.parse("2026-12-08T10:00:00Z");
@@ -296,7 +298,7 @@ describe("following a member's PR", () => {
   });
 
   it("survives a gh that is missing, tells the lead once, shows it in the status, and carries on when gh is back", async () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     resetCliCache();
     await expect(followPrs()).resolves.toBeUndefined();
     expect(store.member("term_m1")!.ciError).toMatchObject({ kind: "gh-missing", message: expect.stringContaining("not found"), told: true });
@@ -573,7 +575,7 @@ describe("when CI can't be followed", () => {
   });
 
   it("clears the error when a read works again, and tells the lead again only after an hour if it comes back", async () => {
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     await followPrs();
     expect(fake.toLead()).toHaveLength(1);
     process.env.PATH = `${FAKE_BIN}:${savedPath}`;
@@ -581,7 +583,7 @@ describe("when CI can't be followed", () => {
     await followPrs();
     expect(store.member("term_m1")!.ciError).toBeUndefined();
     // Back within the hour: the same kind is not told again.
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     resetCliCache();
     await followPrs();
     expect(store.member("term_m1")!.ciError).toBeDefined();
@@ -591,7 +593,7 @@ describe("when CI can't be followed", () => {
     resetCliCache();
     await followPrs();
     vi.setSystemTime(T0 + 61 * 60_000);
-    process.env.PATH = "/usr/bin:/bin";
+    process.env.PATH = NO_GH;
     resetCliCache();
     await followPrs();
     expect(fake.toLead()).toHaveLength(2);
