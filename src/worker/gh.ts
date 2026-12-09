@@ -332,6 +332,20 @@ function tailOf(text: string, max: number): string {
   return nl >= 0 && nl < cut.length - 1 ? cut.slice(nl + 1) : cut;
 }
 
+/** `gh run view --log-failed` columns before the text: job, step (always "UNKNOWN STEP" on today's logs) and the time. */
+const LOG_COLUMNS = /^[^\t]*\t[^\t]*\t(?:\d{4}-\d\d-\d\dT[\d:.]+Z )?/;
+
+/**
+ * The log as the reader needs it: the text without gh's job/step/time columns, ending at the job's last `##[error]` line.
+ * What follows that line is post-job cleanup (credentials removed, orphan processes), which pushed the failure out of
+ * the tail (seen on fudis-api-cloud run 48181954997: 35 cleanup lines after the error).
+ */
+function readableLog(lines: string[]): string {
+  const text = lines.map((line) => line.replace(LOG_COLUMNS, ""));
+  const lastError = text.findLastIndex((line) => line.startsWith("##[error]"));
+  return (lastError >= 0 ? text.slice(0, lastError + 1) : text).join("\n").trimEnd();
+}
+
 interface RunJob {
   databaseId?: number;
   name: string;
@@ -376,7 +390,7 @@ export async function failureOf(repo: string, runId: number): Promise<RunFailure
     conclusion: job.conclusion,
     failedSteps: failedStepsOf(job),
     link: job.url,
-    logTail: tailOf(lines.join("\n").trimEnd(), LOG_TAIL_CHARS),
+    logTail: tailOf(readableLog(lines), LOG_TAIL_CHARS),
   };
 }
 

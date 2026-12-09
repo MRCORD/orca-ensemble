@@ -220,7 +220,7 @@ describe("failureOf", () => {
       conclusion: "failure",
       failedSteps: ["Run the tests"],
       link: "https://github.com/o/r/actions/runs/77/job/3",
-      logTail: "Tests (api)\tRun the tests\t2026-12-08T10:00:00Z FAIL expected 1 to be 2",
+      logTail: "FAIL expected 1 to be 2",
     });
     expect(calls()[1]).toBe("run view 77 -R o/r --log-failed --job 3");
   });
@@ -228,7 +228,7 @@ describe("failureOf", () => {
   it("falls back to the run's log, this job's lines, when the job's own log is empty", async () => {
     say("run_view", jobs);
     say("run_view.log", "Tests (api)\tRun the tests\tts FAIL\nValidate & Test\tFail\tts ##[error]gate\n");
-    expect((await failureOf("o/r", 77))!.logTail).toBe("Tests (api)\tRun the tests\tts FAIL");
+    expect((await failureOf("o/r", 77))!.logTail).toBe("ts FAIL");
   });
 
   it("names the gate only when nothing else failed", async () => {
@@ -238,12 +238,25 @@ describe("failureOf", () => {
 
   it("keeps at most the last 64 KB of the log, from a line start", async () => {
     say("run_view", jobs);
-    const lines = Array.from({ length: 4000 }, (_, i) => `Tests (api)\tRun the tests\tts line ${i} ${"x".repeat(40)}`);
+    const lines = Array.from({ length: 4000 }, (_, i) => `Tests (api)\tRun the tests\t2026-12-08T10:00:00.1234567Z line ${i} ${"x".repeat(40)}`);
     say("run_view.log.job", lines.join("\n"));
     const f = await failureOf("o/r", 77);
     expect(f!.logTail.length).toBeLessThanOrEqual(64 * 1024);
     expect(f!.logTail.endsWith("line 3999 " + "x".repeat(40))).toBe(true);
-    expect(f!.logTail.startsWith("Tests (api)\t")).toBe(true);
+    expect(f!.logTail.startsWith("line ")).toBe(true);
+  });
+
+  it("ends the tail at the job's last ##[error] line: the post-job cleanup after it would push the failure out", async () => {
+    say("run_view", jobs);
+    const log = [
+      "Tests (api)\tUNKNOWN STEP\t2026-12-08T23:03:01.1026302Z      Errors  1 error",
+      "Tests (api)\tUNKNOWN STEP\t2026-12-08T23:03:01.1998592Z  ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command failed with exit code 1: vitest run --shard=1/2",
+      "Tests (api)\tUNKNOWN STEP\t2026-12-08T23:03:01.2315145Z ##[error]Process completed with exit code 1.",
+      "Tests (api)\tUNKNOWN STEP\t2026-12-08T23:03:01.4596900Z Removing credentials config '/data/home/work/_temp/git-credentials.config'",
+      "Tests (api)\tUNKNOWN STEP\t2026-12-08T23:03:01.4705148Z Cleaning up orphan processes",
+    ];
+    say("run_view.log.job", log.join("\n"));
+    expect((await failureOf("o/r", 77))!.logTail).toBe(["     Errors  1 error", " ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command failed with exit code 1: vitest run --shard=1/2", "##[error]Process completed with exit code 1."].join("\n"));
   });
 
   it("still answers when the logs expired", async () => {

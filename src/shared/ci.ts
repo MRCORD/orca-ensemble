@@ -288,8 +288,11 @@ export function gateMerge(files: ChangedFile[], reported?: ReportedChanges): Mer
   return { ok: reasons.length === 0, reasons };
 }
 
-/** Strips terminal colour and cursor codes, which GitHub's raw logs keep and which a reader of the report cannot use. */
-const ANSI_CONTROL = /\x1b\[[0-9;?]*[A-Za-z]/g;
+/**
+ * Strips terminal colour and cursor codes, which a reader of the report cannot use. GitHub's job logs, as gh prints them,
+ * spell the escape byte in caret notation (`^[[39m`); raw output keeps the byte itself.
+ */
+const ANSI_CONTROL = /(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]/g;
 
 /**
  * The end of a job log, cleaned for the report: ANSI codes removed first, so the length counts what the reader sees, then

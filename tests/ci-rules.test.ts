@@ -192,6 +192,10 @@ describe("logTail", () => {
   it("removes colour codes from a short log", () => {
     expect(logTail("\x1b[31mFAIL\x1b[0m tests/cart.test.ts")).toBe("FAIL tests/cart.test.ts");
   });
+
+  it("removes colour codes gh prints in caret notation (a GitHub job log)", () => {
+    expect(logTail("^[[2m      Tests ^[[22m ^[[1m^[[32m4107 passed^[[39m^[[22m")).toBe("      Tests  4107 passed");
+  });
 });
 
 describe("noticeKey", () => {
