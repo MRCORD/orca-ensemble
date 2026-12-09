@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CI_LOG_TAIL_CHARS, classifyFailure, gateMerge, logTail, instaboxStopOf, instaboxStopTail, noticeDue, noticeKey, NO_CHECKS_AFTER_MS, verdictOf, type ChangedFile, type CheckBucket, type CheckRow } from "../src/shared/ci";
+import { CI_LOG_TAIL_CHARS, classifyFailure, gateMerge, logTail, instaboxStopOf, instaboxStopTail, noticeDue, noticeKey, NO_CHECKS_AFTER_MS, STUCK_AFTER_MS, verdictOf, type ChangedFile, type CheckBucket, type CheckRow } from "../src/shared/ci";
 
 const STATES: Record<CheckBucket, string> = { pass: "SUCCESS", fail: "FAILURE", pending: "IN_PROGRESS", skipping: "SKIPPED", cancel: "CANCELLED" };
 const check = (bucket: CheckBucket, name = "Validate & Test"): CheckRow => ({
@@ -41,8 +41,16 @@ describe("classifyFailure", () => {
     expect(classifyFailure(testFailure)).toBe("test");
   });
 
-  it.each(["cancelled", "timed_out", "startup_failure"])("reads a %s job as infra", (conclusion) => {
+  it.each(["timed_out", "startup_failure"])("reads a %s job as infra", (conclusion) => {
     expect(classifyFailure({ ...testFailure, conclusion })).toBe("infra");
+  });
+
+  it("reads a cancelled job as infra only when no step after the setup failed or was cancelled", () => {
+    expect(classifyFailure({ ...testFailure, conclusion: "cancelled", failedSteps: [] })).toBe("infra");
+    expect(classifyFailure({ ...testFailure, conclusion: "cancelled", failedSteps: ["Set up job"] })).toBe("infra");
+    // A step cut off by `timeout-minutes` is a hung test: the code's.
+    expect(classifyFailure({ ...testFailure, conclusion: "cancelled", failedSteps: ["Run the tests"] })).toBe("test");
+    expect(classifyFailure({ ...testFailure, conclusion: "cancelled", failedSteps: ["Run the tests"], logTail: "The runner has received a shutdown signal" })).toBe("infra");
   });
 
   it("reads a job that never reached a step as infra", () => {
@@ -159,15 +167,23 @@ describe("logTail", () => {
 
 describe("noticeKey", () => {
   const cell = check("pass");
+  const seen = "2026-12-08T10:00:00Z";
+  const head = { headSha: "a1b2c3", headSince: seen };
   it("changes with the verdict or the head commit, so each new state is announced once", () => {
-    const first = noticeKey({ headSha: "a1b2c3", verdict: "pending", checks: [cell] });
+    const first = noticeKey({ ...head, verdict: "pending", checks: [cell] }, Date.parse(seen));
     expect(first).toBe("a1b2c3:pending");
-    expect(noticeKey({ headSha: "a1b2c3", verdict: "pass", checks: [cell] })).not.toBe(first);
-    expect(noticeKey({ headSha: "d4e5f6", verdict: "pending", checks: [cell] })).not.toBe(first);
+    expect(noticeKey({ ...head, verdict: "pass", checks: [cell] })).not.toBe(first);
+    expect(noticeKey({ ...head, headSha: "d4e5f6", verdict: "pending", checks: [cell] }, Date.parse(seen))).not.toBe(first);
   });
 
   it("names a pending head without checks apart, so its notice is its own", () => {
-    expect(noticeKey({ headSha: "a1b2c3", verdict: "pending", checks: [] })).toBe("a1b2c3:nochecks");
+    expect(noticeKey({ ...head, verdict: "pending", checks: [] })).toBe("a1b2c3:nochecks");
+  });
+
+  it("names a head with a check pending over 45 minutes apart", () => {
+    const running = { ...head, verdict: "pending" as const, checks: [check("pending")] };
+    expect(noticeKey(running, Date.parse(seen) + STUCK_AFTER_MS)).toBe("a1b2c3:pending");
+    expect(noticeKey(running, Date.parse(seen) + STUCK_AFTER_MS + 1)).toBe("a1b2c3:stuck");
   });
 });
 
@@ -182,8 +198,11 @@ describe("noticeDue", () => {
     expect(noticeDue({ ...done, notified: noticeKey(done) }, at(0))).toBe(false);
   });
 
-  it("never tells a pending head that has checks, however long it runs", () => {
-    expect(noticeDue({ ...head, verdict: "pending", checks: [check("pending")] }, at(3 * 3600_000))).toBe(false);
+  it("does not tell a pending head whose checks run, until one is stuck, and then once", () => {
+    const running = { ...head, verdict: "pending" as const, checks: [check("pending")] };
+    expect(noticeDue(running, at(STUCK_AFTER_MS - 1000))).toBe(false);
+    expect(noticeDue(running, at(STUCK_AFTER_MS + 1000))).toBe(true);
+    expect(noticeDue({ ...running, notified: `${running.headSha}:stuck` }, at(3 * 3600_000))).toBe(false);
   });
 
   it("tells a head without checks only after the wait, once", () => {
@@ -201,5 +220,29 @@ describe("instaboxStopOf", () => {
     expect(instaboxStopOf(failure(instaboxStopTail("failed", "")))).toBe("failed");
     expect(instaboxStopOf(failure("FAIL a.test.ts\ninstabox refused the job: x"))).toBeNull();
     expect(instaboxStopOf(null)).toBeNull();
+  });
+});
+
+describe("gateMerge against what GitHub reports", () => {
+  const some = [file("src/a.ts", 3, 1), file("src/b.ts", 2, 0)];
+
+  it("gates a file list that is shorter than the PR, whatever its files are", () => {
+    const gate = gateMerge(some, { changedFiles: 120, additions: 400, deletions: 20 });
+    expect(gate.ok).toBe(false);
+    expect(gate.reasons[0]).toMatch(/file list was incomplete: 2 of 120 files/);
+  });
+
+  it("gates a list whose changed lines do not add up", () => {
+    expect(gateMerge(some, { changedFiles: 2, additions: 9, deletions: 1 }).reasons[0]).toMatch(/incomplete/);
+  });
+
+  it("passes a list that adds up", () => {
+    expect(gateMerge(some, { changedFiles: 2, additions: 5, deletions: 1 })).toEqual({ ok: true, reasons: [] });
+  });
+
+  it("gates a rename out of a human-only folder", () => {
+    const gate = gateMerge([{ path: "docs/ci.yml", previousPath: ".github/workflows/ci.yml", additions: 0, deletions: 0 }], { changedFiles: 1, additions: 0, deletions: 0 });
+    expect(gate.ok).toBe(false);
+    expect(gate.reasons[0]).toContain(".github/workflows/ci.yml");
   });
 });

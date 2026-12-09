@@ -69,6 +69,8 @@ export interface MemberSession {
   worktree?: { id: string; path: string; name: string; branch: string; base: string; issue?: string | number; /** The files or folders its task claimed: the task's `paths`, else the role's folders. */ paths?: string[]; /** When the lead released it: the worktree is gone, the record stays for the run's history. */ removedAt?: string };
   /** The PR of its worktree branch and that PR's CI, once the sweep found one (collab.ts). */
   pr?: PrCi;
+  /** Why its PR can't be followed right now (gh missing or signed out, no access, an error that repeats); cleared by the next read that works. `told`: the lead was told. */
+  ciError?: { kind: "gh-missing" | "gh-auth" | "gh-failed" | "no-repo"; message: string; since: string; told?: true };
   /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
   agentSessionId?: string;
   title: string;
@@ -305,11 +307,23 @@ export class Store {
     });
   }
 
-  /** Sets or clears a member's PR. Serialized with every other index change, so the sweep's write never undoes a concurrent one (or the reverse). */
-  setPr(terminalId: string, pr: PrCi | undefined): Promise<void> {
+  /**
+   * Changes a member's PR from what it is when the change runs, inside the serialized index update: the sweep, which reads
+   * GitHub for seconds, and a notice marked as sent each change the PR from its current state and never undo each other.
+   * `change` returns the new PR, or undefined to clear it.
+   */
+  updatePr(terminalId: string, change: (current: PrCi | undefined) => PrCi | undefined): Promise<void> {
     return this.updateIndex((index) => {
       const member = index.members[terminalId];
-      if (member) index.members[terminalId] = { ...member, pr };
+      if (member) index.members[terminalId] = { ...member, pr: change(member.pr) };
+    });
+  }
+
+  /** Changes why a member's PR can't be followed, like updatePr; `change` returns undefined to clear it. */
+  updateCiError(terminalId: string, change: (current: MemberSession["ciError"]) => MemberSession["ciError"]): Promise<void> {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, ciError: change(member.ciError) };
     });
   }
 

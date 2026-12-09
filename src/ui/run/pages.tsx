@@ -806,12 +806,21 @@ function CheckChip({ check, now }: { check: PrCiView["checks"][number]; now: num
 
 /** CI: one card per member PR, with the required checks of its head commit, what waits or failed, and who must merge. */
 export function CiPage({ run, now, onFocusAgent }: PageProps) {
-  const rows = run.members.flatMap((member) => (member.pr ? [{ member, pr: member.pr }] : []));
+  const rows = run.members.flatMap((member) => (member.pr || member.ciError ? [{ member, pr: member.pr }] : []));
   if (!rows.length) return <Empty icon="git-pull-request">{t("ci.none")}</Empty>;
   return (
     <div className="stack" style={{ "--gap": "12px" } as CSSProperties}>
       {rows.map(({ member, pr }) => {
         const { tone, pulse } = memberTone(member, member.live);
+        // A member whose PR can't be followed and has none yet gets a card with the reason alone.
+        if (!pr) {
+          return (
+            <article key={member.agentId} className={`r-rcard${member.retired ? " retired" : ""}`} style={tint(TONE.working)}>
+              <header className="r-rcard-head"><PartyTag name={member.title} tone={tone} pulse={pulse} onClick={onFocusAgent ? () => onFocusAgent(member.agentId) : undefined} /></header>
+              <Callout icon="alert" tone={TONE.working}>{t("ci.error", { error: member.ciError ?? "" })}</Callout>
+            </article>
+          );
+        }
         const failure = pr.failure;
         const open = pr.state === "open";
         return (
@@ -833,6 +842,7 @@ export function CiPage({ run, now, onFocusAgent }: PageProps) {
                 {pr.reran ? <div className="tiny muted">{t("ci.rerunHint")}</div> : null}
               </Callout>
             ) : null}
+            {member.ciError ? <Callout icon="alert" tone={TONE.working}>{t("ci.error", { error: member.ciError })}</Callout> : null}
             {open && pr.humanMerge ? (
               <Callout icon="user" tone={TONE.working}>
                 <b>{t("ci.humanMerge")}</b>

@@ -107,10 +107,12 @@ function cases(): Array<[string, string, string]> {
     both("ciNoticePrompt (green)", (m) => m.ciNoticePrompt, item({ verdict: "pass" })),
     both("ciNoticePrompt (green, a human must merge)", (m) => m.ciNoticePrompt, item({ verdict: "pass", gate: { ok: false, reasons: ["touches pnpm-lock.yaml"] } })),
     both("ciNoticePrompt (red)", (m) => m.ciNoticePrompt, item({ verdict: "fail", failure })),
-    both("ciNoticePrompt (infrastructure, failed again)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure, rerunSha: "abcdef1234567890" })),
+    both("ciNoticePrompt (infrastructure, failed again)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure, rerunSha: "abcdef1234567890", rerunRuns: [failure.runId] })),
     both("ciNoticePrompt (infrastructure, not rerun)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure })),
     both("ciNoticePrompt (instabox refused the job)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure: { ...failure, runId: 0, step: null, logTail: "instabox refused the job: starts per hour limit reached" } })),
     both("ciNoticePrompt (no checks reported)", (m) => m.ciNoticePrompt, item({ verdict: "pending" })),
+    both("ciNoticePrompt (a check stuck)", (m) => m.ciNoticePrompt, item({ verdict: "pending", queue: "starts per hour limit reached", checks: [{ name: "Checks", workflow: "CI", bucket: "pending", state: "QUEUED", link: "", startedAt: null, completedAt: null }] })),
+    both("ciBlockedPrompt", (m) => m.ciBlockedPrompt, [{ title: "auth", branch: "member/auth", message: "gh is not signed in" }]),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
   ];
 }

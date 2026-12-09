@@ -371,18 +371,31 @@ export function ciNoticePrompt(items: readonly { title: string; branch: string; 
         return [`${head}：要求的检查在 ${sha} 上失败：${where}。`, ...tail, "", `把修复交给 ${title}（\`${T.send}\`）；它提交，你审查后再次推送。`].join("\n");
       case "infra": {
         const stop = instaboxStopOf(pr.failure);
-        const rerun = `\`gh run rerun${pr.failure?.runId ? ` ${pr.failure.runId}` : " <run>"} --failed\``;
-        // instabox stopped the job before it ran: GitHub shows its check as queued, and it never starts by itself.
-        if (stop) return [`${head}：instabox 在 ${sha} 上${stop === "refused" ? "拒绝" : "未能运行"}了要求的检查中的一个作业，它还没开始运行${where ? `：${where}` : ""}。GitHub 把它的检查显示为排队中，它不会自己启动。插件没有重跑：原因不解决，重跑还会${stop === "refused" ? "再次被拒绝" : "再次失败"}。`, ...tail, "", `能解决原因就解决（例如等机器启动次数的限制重置），然后重跑这个作业（${rerun}），再结束回合：作业结束时插件会给你发消息。否则告诉用户。`].join("\n");
-        if (pr.rerunSha === pr.headSha) return [`${head}：插件重跑之后，要求的检查在 ${sha} 上再次失败，原因在机器而不在代码${where ? `：${where}` : ""}。`, ...tail, "", "查看这次运行并告诉用户。"].join("\n");
+        const runId = pr.failure?.runId;
+        const rerun = `\`gh run rerun${runId ? ` ${runId}` : " <run>"} --failed\``;
+        // instabox stopped the job before it ran: GitHub shows its check as queued, its run stays in progress, and it never starts by itself.
+        if (stop) {
+          const redo = runId ? `先取消它的运行（\`gh run cancel ${runId}\`），再重跑（${rerun}）` : `在 PR 的检查页（${pr.url}/checks）取消并重跑：不知道它的运行编号`;
+          return [`${head}：instabox 在 ${sha} 上${stop === "refused" ? "拒绝" : "未能运行"}了要求的检查中的一个作业，它还没开始运行${where ? `：${where}` : ""}。GitHub 把它的检查显示为排队中，它不会自己启动。插件没有重跑：原因不解决，重跑还会${stop === "refused" ? "再次被拒绝" : "再次失败"}。`, ...tail, "", `能解决原因就解决（例如等机器启动次数的限制重置），然后${redo}，再结束回合：作业结束时插件会给你发消息。否则告诉用户。`].join("\n");
+        }
+        if (runId !== undefined && (pr.rerunRuns ?? []).includes(runId)) return [`${head}：插件重跑之后，要求的检查在 ${sha} 上再次失败，原因在机器而不在代码${where ? `：${where}` : ""}。`, ...tail, "", "查看这次运行并告诉用户。"].join("\n");
         return [`${head}：要求的检查在 ${sha} 上失败，原因在机器而不在代码${where ? `：${where}` : ""}。插件无法重跑失败的作业：GitHub 拒绝了重跑，或者这次失败没有可重跑的 Actions 运行。`, ...tail, "", `查看这次运行；如果是基础设施故障，自己重跑一次（${rerun}），然后结束回合：重跑结束时插件会给你发消息。`].join("\n");
       }
-      case "pending":
-        // Only a head that stayed without checks is told (noticeDue): a pending head with checks is never a notice.
-        return `${head}：10 分钟后 ${sha} 上仍没有任何要求的检查上报。确认工作流是否运行过（路径过滤、合并冲突、仓库没有 CI），如果这个 PR 没有 CI，告诉用户。`;
+      case "pending": {
+        // Only a head without checks or with a stuck check is told (noticeDue): a pending head whose checks run is never a notice.
+        if (!pr.checks.length) return `${head}：10 分钟后 ${sha} 上仍没有任何要求的检查上报。确认工作流是否运行过（路径过滤、合并冲突、仓库没有 CI），如果这个 PR 没有 CI，告诉用户。`;
+        const stuck = pr.checks.filter((check) => check.bucket === "pending").map((check) => check.name).join("、");
+        return `${head}：要求的检查在 ${sha} 上已经挂起超过 45 分钟：${stuck}${pr.queue ? `（等待：${pr.queue}）` : ""}。查看这次运行（\`gh pr checks ${pr.number}\`）：它可能卡住了，或者在等一个永远不会来的 runner。取消并重跑，或者告诉用户。`;
+      }
     }
   });
   return [`${PLUGIN_MESSAGE_PREFIX} ${items.length === 1 ? "一个成员的 PR" : `${items.length} 个成员的 PR`}的 CI ${items.every((item) => item.pr.verdict !== "pending") ? "已结束" : "需要你看一下"}。`, "", blocks.join("\n\n"), "", "然后结束你的回合：run 里有别的事需要你时，插件会再次给你发消息。"].join("\n");
+}
+
+/** What the lead is told when a member's PR can't be followed (gh missing or signed out, no access, an error that repeats). */
+export function ciBlockedPrompt(items: readonly { title: string; branch: string; message: string }[]): string {
+  const lines = items.map(({ title, branch, message }) => `- 无法跟踪 ${title} 的分支 \`${branch}\` 的 CI：${message}`);
+  return [`${PLUGIN_MESSAGE_PREFIX} 插件无法跟踪${items.length === 1 ? "一个成员的 PR" : ` ${items.length} 个成员的 PR`}的 CI。`, "", ...lines, "", "用 `gh pr checks <pr>` 看一次，或者告诉用户。然后结束你的回合。"].join("\n");
 }
 
 export function leadNoticePrompt(run: Run): string {

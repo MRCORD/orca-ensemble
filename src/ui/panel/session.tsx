@@ -201,7 +201,7 @@ export function Members({ lead }: { lead: LeadView }) {
                     {member.worktree.removed ? <span className="tiny muted">{t("app.worktreeRemoved")}</span> : <Button size="sm" onClick={() => void call("focus", { terminalId: member.terminalId })}>{t("app.goThere")}</Button>}
                   </span>
                 )}
-                {member.worktree?.pr && <PrLine pr={member.worktree.pr} />}
+                {(member.worktree?.pr || member.worktree?.ciError) && <PrLine pr={member.worktree.pr} ciError={member.worktree.ciError} />}
               </div>
             );
           })}
