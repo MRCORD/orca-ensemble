@@ -462,7 +462,11 @@ async function closeActive(leadId: string, lang: PromptLanguage): Promise<string
 export async function endLeadSession(leadId: string): Promise<void> {
   await store.patchLead(leadId, { endedAt: now() });
   const run = store.leadRun(leadId, true);
-  if (!run) return;
+  if (run) await closeEndedRun(run);
+}
+
+/** Closes a run of an ended session and settles the Orca dispatches its members still hold; the agents stay open. */
+async function closeEndedRun(run: Run): Promise<void> {
   await store.mutate(run.id, (current) => ({ ...current, status: "closed", claims: [], updatedAt: now() }));
   for (const member of run.members) {
     const session = store.member(member.agentId);
@@ -748,7 +752,12 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
 async function reconcile(runId: string): Promise<void> {
   const run = store.get(runId);
   if (!run) return;
-  const workspaceId = store.lead(run.leadAgentId)?.workspaceId ?? null;
+  const lead = store.lead(run.leadAgentId);
+  // A session that ended without closing its run (ended before 0.5.17 closed it, or the close was interrupted): close it
+  // now. Moving it along would ask Orca for agents of a workspace that is often gone (agents.list: selector_not_found,
+  // twice a sweep, for good).
+  if (lead?.endedAt) return closeEndedRun(run);
+  const workspaceId = lead?.workspaceId ?? null;
   if (workingMembers(run).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run)) {
     if (Date.now() - Date.parse(member.dispatchedAt) < 30_000) continue;
