@@ -13,6 +13,8 @@ case " $* " in *" --log-failed "*) key="$key.log";; esac
 case " $* " in *" --job "*) key="$key.job";; esac
 case " $* " in *" --json additions,"*) key="$key.totals";; esac
 echo "$*" >> "$FAKE_GH_DIR/calls"
+# `<key>.noflag`: an older gh that does not know --active.
+if [ -f "$FAKE_GH_DIR/$key.noflag" ]; then case " $* " in *" --active "*) echo "unknown flag: --active" >&2; exit 1;; esac; fi
 [ -f "$FAKE_GH_DIR/$key.sleep" ] && sleep "$(cat "$FAKE_GH_DIR/$key.sleep")"
 [ -f "$FAKE_GH_DIR/$key.out" ] && cat "$FAKE_GH_DIR/$key.out"
 [ -f "$FAKE_GH_DIR/$key.err" ] && cat "$FAKE_GH_DIR/$key.err" >&2

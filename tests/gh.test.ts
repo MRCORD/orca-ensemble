@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { failureOf, findCli, findPr, ghStatus, GhError, instaboxJobs, lookup, parseGithubRemote, prChecks, prFiles, prView, queueStatus, repoOfRemote, requiresChecks, rerunFailed, resetCliCache, runIdOf } from "../src/worker/gh";
+import { failureOf, branchHints, findCli, findPr, ghStatus, GhError, instaboxJobs, lookup, parseGithubRemote, prChecks, prFiles, prView, queueStatus, repoOfRemote, requiredChecks, rerunFailed, resetCliCache, runIdOf } from "../src/worker/gh";
 
 const FAKE_BIN = join(__dirname, "fake-gh");
 const savedPath = process.env.PATH;
@@ -12,6 +12,7 @@ let dir: string;
 
 /** What the fake gh prints for a command key (see tests/fake-gh/gh). */
 function say(key: string, out: string | object, code = 0, err = "") {
+  for (const suffix of ["out", "err", "code"]) rmSync(join(dir, `${key}.${suffix}`), { force: true });
   if (out !== "") writeFileSync(join(dir, `${key}.out`), typeof out === "string" ? out : JSON.stringify(out));
   if (err) writeFileSync(join(dir, `${key}.err`), err);
   if (code) writeFileSync(join(dir, `${key}.code`), String(code));
@@ -36,17 +37,17 @@ afterEach(() => {
 
 describe("findPr", () => {
   const SINCE = "2026-12-08T09:00:00Z";
-  const pr = (extra: object) => ({ number: 12, url: "https://github.com/o/r/pull/12", headRefOid: "abc123", state: "OPEN", isDraft: false, headRepositoryOwner: { login: "o" }, headRepository: { name: "r" }, createdAt: "2026-12-08T10:00:00Z", ...extra });
+  const pr = (extra: object) => ({ number: 12, url: "https://github.com/o/r/pull/12", headRefOid: "abc123", state: "OPEN", isDraft: false, baseRefName: "main", headRepositoryOwner: { login: "o" }, headRepository: { name: "r" }, createdAt: "2026-12-08T10:00:00Z", ...extra });
 
   it("is null when the branch has no PR", async () => {
     say("pr_list", []);
     expect(await findPr("o/r", "feat/x", SINCE)).toBeNull();
-    expect(calls()[0]).toBe("pr list -R o/r --head feat/x --state all --json number,url,headRefOid,state,isDraft,headRepositoryOwner,headRepository,createdAt --limit 30");
+    expect(calls()[0]).toBe("pr list -R o/r --head feat/x --state all --json number,url,headRefOid,state,isDraft,baseRefName,headRepositoryOwner,headRepository,createdAt --limit 30");
   });
 
   it("reads an open draft PR", async () => {
     say("pr_list", [pr({ isDraft: true })]);
-    expect(await findPr("o/r", "feat/x", SINCE)).toEqual({ number: 12, url: "https://github.com/o/r/pull/12", headSha: "abc123", state: "open", draft: true });
+    expect(await findPr("o/r", "feat/x", SINCE)).toEqual({ number: 12, url: "https://github.com/o/r/pull/12", headSha: "abc123", state: "open", draft: true, baseRef: "main" });
   });
 
   it("reads a merged PR", async () => {
@@ -57,6 +58,20 @@ describe("findPr", () => {
   it("ignores a fork's PR of the same branch name, and one from before the member started", async () => {
     say("pr_list", [pr({ number: 20, headRepositoryOwner: { login: "someone" } }), pr({ number: 21, createdAt: "2026-12-01T10:00:00Z" })]);
     expect(await findPr("o/r", "main", SINCE)).toBeNull();
+  });
+
+  it("accepts a PR from before the member when its head is the branch's tip", async () => {
+    say("pr_list", [pr({ createdAt: "2026-12-01T10:00:00Z", headRefOid: "tip111" })]);
+    expect(await findPr("o/r", "feat/x", SINCE)).toBeNull();
+    expect(await findPr("o/r", "feat/x", SINCE, { tip: "other", upstreamRepo: null })).toBeNull();
+    expect(await findPr("o/r", "feat/x", SINCE, { tip: "tip111", upstreamRepo: null })).toMatchObject({ number: 12 });
+  });
+
+  it("accepts a head repository that is the repo of the branch's upstream remote, not any fork", async () => {
+    say("pr_list", [pr({ headRepositoryOwner: { login: "me" }, headRepository: { name: "r-fork" } })]);
+    expect(await findPr("o/r", "feat/x", SINCE)).toBeNull();
+    expect(await findPr("o/r", "feat/x", SINCE, { tip: null, upstreamRepo: "Me/R-Fork" })).toMatchObject({ number: 12 });
+    expect(await findPr("o/r", "feat/x", SINCE, { tip: null, upstreamRepo: "someone/else" })).toBeNull();
   });
 
   it("prefers an open PR to a newer closed one, else takes the newest", async () => {
@@ -74,9 +89,9 @@ describe("findPr", () => {
 
 describe("prView", () => {
   it("reads a PR by its number", async () => {
-    say("pr_view", { number: 12, url: "https://github.com/o/r/pull/12", headRefOid: "abc123", state: "OPEN", isDraft: false });
-    expect(await prView("o/r", 12)).toEqual({ number: 12, url: "https://github.com/o/r/pull/12", headSha: "abc123", state: "open", draft: false });
-    expect(calls()[0]).toBe("pr view 12 -R o/r --json number,url,headRefOid,state,isDraft");
+    say("pr_view", { number: 12, url: "https://github.com/o/r/pull/12", headRefOid: "abc123", state: "OPEN", isDraft: false, baseRefName: "release/2" });
+    expect(await prView("o/r", 12)).toEqual({ number: 12, url: "https://github.com/o/r/pull/12", headSha: "abc123", state: "open", draft: false, baseRef: "release/2" });
+    expect(calls()[0]).toBe("pr view 12 -R o/r --json number,url,headRefOid,state,isDraft,baseRefName");
   });
 
   it("throws when gh answers something else", async () => {
@@ -85,100 +100,92 @@ describe("prView", () => {
   });
 });
 
-/** What the base branch requires, as the rulesets and the branch protection say it. */
-const REQUIRED_RULES = "api_repos_o_r_rules_branches_main";
-const PROTECTION = "api_repos_o_r_branches_main_protection_required_status_checks";
-const requireChecks = () => say(REQUIRED_RULES, [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "Validate & Test" }] } }]);
-const requireNothing = () => {
-  say(REQUIRED_RULES, []);
-  say(PROTECTION, "", 1, "gh: Branch not protected (HTTP 404)\n");
-};
+/** What the base branch requires: its branch record (readable with read access) and its rulesets. */
+const BRANCH = "api_repos_o_r_branches_main";
+const RULES = "api_repos_o_r_rules_branches_main";
+const protectedBy = (contexts: string[], checks: string[] = contexts) => say(BRANCH, { name: "main", protected: true, protection: { enabled: true, required_status_checks: { contexts, checks: checks.map((context) => ({ context, app_id: 15368 })) } } });
+const unprotected = () => say(BRANCH, { name: "main", protected: false, protection: { enabled: false } });
+const ruledBy = (...contexts: string[]) => say(RULES, [{ type: "required_status_checks", parameters: { required_status_checks: contexts.map((context) => ({ context })) } }]);
+const apiCalls = () => calls().filter((line) => line.startsWith("api "));
 
-describe("requiresChecks", () => {
-  it("is true when a ruleset requires status checks", async () => {
-    requireChecks();
-    say(PROTECTION, "", 1, "gh: Not Found (HTTP 404)\n");
-    expect(await requiresChecks("o/r", "main")).toBe(true);
+describe("requiredChecks", () => {
+  it("reads the contexts and checks of the branch record, which a non-admin can read", async () => {
+    protectedBy(["Validate & Test"], ["Build"]);
+    say(RULES, []);
+    expect((await requiredChecks("o/r", "main"))!.sort()).toEqual(["Build", "Validate & Test"]);
+    expect(calls()[0]).toBe("api repos/o/r/branches/main");
+    expect(calls().some((line) => line.includes("protection/required_status_checks"))).toBe(false);
   });
 
-  it("is true when the classic branch protection lists contexts", async () => {
-    say(REQUIRED_RULES, []);
-    say(PROTECTION, { strict: true, contexts: ["Validate & Test"], checks: [{ context: "Validate & Test", app_id: 15368 }] });
-    expect(await requiresChecks("o/r", "main")).toBe(true);
+  it("joins the names of required_status_checks rules", async () => {
+    unprotected();
+    ruledBy("Validate & Test");
+    expect(await requiredChecks("o/r", "main")).toEqual(["Validate & Test"]);
   });
 
-  it("is false when neither requires any (404 on the protection)", async () => {
-    requireNothing();
-    expect(await requiresChecks("o/r", "main")).toBe(false);
+  it("is an empty list when both are readable and require nothing", async () => {
+    unprotected();
+    say(RULES, []);
+    expect(await requiredChecks("o/r", "main")).toEqual([]);
   });
 
-  it("goes with the ruleset when the protection can't be read by a non-admin", async () => {
-    requireChecks();
-    say(PROTECTION, "", 1, "gh: Resource not accessible by integration (HTTP 403)\n");
-    expect(await requiresChecks("o/r", "main")).toBe(true);
+  it("is null when neither source can be read, and a failed read is never cached", async () => {
+    say(BRANCH, "", 1, "gh: Server Error (HTTP 500)\n");
+    say(RULES, "", 1, "gh: Server Error (HTTP 500)\n");
+    expect(await requiredChecks("o/r", "main")).toBeNull();
+    protectedBy(["Validate & Test"]);
+    say(RULES, []);
+    expect(await requiredChecks("o/r", "main")).toEqual(["Validate & Test"]);
   });
 
-  it("throws when neither source can be read", async () => {
-    say(REQUIRED_RULES, "", 1, "gh: Server Error (HTTP 500)\n");
-    say(PROTECTION, "", 1, "gh: Server Error (HTTP 500)\n");
-    await expect(requiresChecks("o/r", "main")).rejects.toBeInstanceOf(GhError);
+  it("is null when one source failed and the other found nothing, and gives the names the other found without caching them", async () => {
+    unprotected();
+    say(RULES, "", 1, "gh: Server Error (HTTP 500)\n");
+    expect(await requiredChecks("o/r", "main")).toBeNull();
+    protectedBy(["Validate & Test"]);
+    expect(await requiredChecks("o/r", "main")).toEqual(["Validate & Test"]);
+    const before = apiCalls().length;
+    await requiredChecks("o/r", "main");
+    expect(apiCalls().length).toBe(before + 2);
   });
 
   it("asks once per repo and branch for ten minutes", async () => {
-    requireChecks();
-    await requiresChecks("o/r", "main");
-    await requiresChecks("o/r", "main");
-    expect(calls().filter((line) => line.startsWith("api "))).toHaveLength(2);
+    protectedBy(["Validate & Test"]);
+    say(RULES, []);
+    await requiredChecks("o/r", "main");
+    await requiredChecks("o/r", "main");
+    expect(apiCalls()).toHaveLength(2);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 11 * 60_000);
-    await requiresChecks("o/r", "main");
+    await requiredChecks("o/r", "main");
     vi.useRealTimers();
-    expect(calls().filter((line) => line.startsWith("api "))).toHaveLength(4);
+    expect(apiCalls()).toHaveLength(4);
   });
 });
 
 describe("prChecks", () => {
-  it("parses the JSON gh prints while checks are pending (exit 8)", async () => {
-    requireChecks();
-    say("pr_checks.required", [row("Validate & Test", "pending", { state: "IN_PROGRESS", completedAt: "0001-01-01T00:00:00Z" }), row("Build", "pass")], 8);
-    const rows = await prChecks("o/r", 5, "main");
+  it("reads every check, required or not, and parses the JSON gh prints while checks are pending (exit 8)", async () => {
+    say("pr_checks", [row("Validate & Test", "pending", { state: "IN_PROGRESS", completedAt: "0001-01-01T00:00:00Z" }), row("Build", "pass")], 8);
+    const rows = await prChecks("o/r", 5);
     expect(rows.map((r) => [r.name, r.bucket])).toEqual([["Validate & Test", "pending"], ["Build", "pass"]]);
     expect(rows[0].completedAt).toBeNull();
     expect(rows[0].startedAt).toBe("2026-12-08T10:00:00Z");
-    expect(calls().at(-1)).toBe("pr checks 5 -R o/r --required --json name,workflow,bucket,state,link,startedAt,completedAt");
+    expect(calls()).toEqual(["pr checks 5 -R o/r --json name,workflow,bucket,state,link,startedAt,completedAt"]);
   });
 
   it("parses the JSON gh prints when a check failed (exit 1)", async () => {
-    requireChecks();
-    say("pr_checks.required", [row("Tests", "fail")], 1);
-    expect(await prChecks("o/r", 5, "main")).toMatchObject([{ name: "Tests", bucket: "fail", state: "FAIL" }]);
-  });
-
-  it("reads every check when the base branch requires none", async () => {
-    requireNothing();
-    say("pr_checks", [row("lint", "pass")]);
-    expect(await prChecks("o/r", 5, "main")).toMatchObject([{ name: "lint", bucket: "pass" }]);
-    expect(calls().at(-1)).not.toContain("--required");
-  });
-
-  it("stays empty, never falling back to every check, while a required check has not reported", async () => {
-    requireChecks();
-    say("pr_checks.required", "", 1, "no required checks reported on the 'feat/x' branch\n");
-    say("pr_checks", [row("lint", "pass")]);
-    expect(await prChecks("o/r", 5, "main")).toEqual([]);
-    expect(calls().filter((line) => line.startsWith("pr checks"))).toHaveLength(1);
+    say("pr_checks", [row("Tests", "fail")], 1);
+    expect(await prChecks("o/r", 5)).toMatchObject([{ name: "Tests", bucket: "fail", state: "FAIL" }]);
   });
 
   it("is empty before any check exists", async () => {
-    requireNothing();
     say("pr_checks", "", 1, "no checks reported on the 'feat/x' branch\n");
-    expect(await prChecks("o/r", 5, "main")).toEqual([]);
+    expect(await prChecks("o/r", 5)).toEqual([]);
   });
 
   it("throws on a failure that printed no JSON", async () => {
-    requireChecks();
-    say("pr_checks.required", "", 1, "GraphQL: Could not resolve to a PullRequest with the number of 5.\n");
-    await expect(prChecks("o/r", 5, "main")).rejects.toBeInstanceOf(GhError);
+    say("pr_checks", "", 1, "GraphQL: Could not resolve to a PullRequest with the number of 5.\n");
+    await expect(prChecks("o/r", 5)).rejects.toBeInstanceOf(GhError);
   });
 });
 
@@ -334,6 +341,13 @@ describe("gh missing or signed out", () => {
     expect(calls()[0]).toBe("auth status --active -h github.com");
   });
 
+  it("asks again without --active when gh does not know the flag", async () => {
+    say("auth_status", "", 0);
+    writeFileSync(join(dir, "auth_status.noflag"), "");
+    expect(await ghStatus()).toEqual({ ok: true, path: join(FAKE_BIN, "gh") });
+    expect(calls()).toEqual(["auth status --active -h github.com", "auth status -h github.com"]);
+  });
+
   it("calls a network error a failure, not an auth problem", async () => {
     say("auth_status", "", 1, "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n");
     expect(await ghStatus()).toMatchObject({ ok: false, reason: "gh-failed", message: expect.stringContaining("error connecting") });
@@ -429,5 +443,19 @@ describe("queueStatus", () => {
     resetCliCache();
     expect(await instaboxJobs()).toBeNull();
     expect(await queueStatus("o/r", "abc123")).toBeNull();
+  });
+});
+
+describe("branchHints", () => {
+  it("reads the tip of the branch and the github repo of its upstream remote", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "gh-hints-"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).toString().trim();
+    git("init", "-q", "-b", "main");
+    git("commit", "--allow-empty", "-q", "-m", "x");
+    git("remote", "add", "mine", "git@github.com:me/app-fork.git");
+    git("checkout", "-q", "-b", "member/auth");
+    git("config", "branch.member/auth.remote", "mine");
+    expect(await branchHints(repo, "member/auth")).toEqual({ tip: git("rev-parse", "member/auth"), upstreamRepo: "me/app-fork" });
+    expect(await branchHints(repo, "member/none")).toEqual({ tip: null, upstreamRepo: null });
   });
 });

@@ -67,6 +67,10 @@ export interface PrCi {
   notified: string | null;
   /** When the plugin first saw this head commit; a new head resets it. A head with no checks for NO_CHECKS_AFTER_MS is told to the lead. */
   headSince: string;
+  /** When each pending check was first seen in its current state (by name): a check that waits or runs too long is stuck. Reset on a new head. */
+  pendingSince?: Record<string, { state: string; since: string }>;
+  /** What gh answered when it refused the plugin's rerun of an infrastructure failure; set with that verdict. */
+  rerunError?: string | null;
   /** When the plugin last read the PR from GitHub. */
   checkedAt: string;
 }
@@ -112,15 +116,29 @@ export function prCiView(pr: PrCi): PrCiView {
   };
 }
 
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 /**
- * The verdict of the head commit's required checks, before any failure is read. A check still running or waiting for a
- * runner keeps the verdict pending even when another already failed: the failure may be the machine's, and the lead
- * must not act on it yet. A skipped check counts as passed. "infra" is not decided here: classifyFailure reads the log.
+ * The checks that decide the verdict: those the base branch requires when its required names are known and not empty, else
+ * every check. All checks are still read and shown (a refused optional job means the required gate never appears).
  */
-export function verdictOf(checks: CheckRow[]): CiVerdict {
-  if (checks.length === 0) return "pending";
-  if (checks.some((check) => check.bucket === "pending")) return "pending";
-  if (checks.some((check) => check.bucket === "fail" || check.bucket === "cancel")) return "fail";
+export function decidingChecks(checks: CheckRow[], required?: readonly string[] | null): CheckRow[] {
+  return required?.length ? checks.filter((check) => required.some((name) => sameName(name, check.name))) : checks;
+}
+
+/**
+ * The verdict of the head commit's checks, before any failure is read. With required names known, the head is pending
+ * until every required name is present (a gate job that GitHub only creates after the heavy jobs finish is not there yet)
+ * and finished, and only those checks decide; otherwise every check decides. A check still running or waiting for a runner
+ * keeps the verdict pending even when another already failed: the failure may be the machine's, and the lead must not act
+ * on it yet. A skipped check counts as passed. "infra" is not decided here: classifyFailure reads the log.
+ */
+export function verdictOf(checks: CheckRow[], required?: readonly string[] | null): CiVerdict {
+  if (required?.length && !required.every((name) => checks.some((check) => sameName(name, check.name)))) return "pending";
+  const deciding = decidingChecks(checks, required);
+  if (deciding.length === 0) return "pending";
+  if (deciding.some((check) => check.bucket === "pending")) return "pending";
+  if (deciding.some((check) => check.bucket === "fail" || check.bucket === "cancel")) return "fail";
   return "pass";
 }
 
@@ -140,11 +158,15 @@ export const RUNNER_LOSS_MARKERS: readonly string[] = [
 /** Conclusions that mean the job never ran to a result: timed out, or refused before it started. A cancelled job is read by its steps. */
 const INFRA_CONCLUSIONS: readonly string[] = ["timed_out", "startup_failure"];
 
+/** The line GitHub writes in a job's log when a job or step ran past `timeout-minutes` and was cut off. */
+const TIMEOUT_MARKER = /exceeded the maximum execution time/i;
+
 /**
  * Whether a red job failed for the machine's reasons ("infra") or for the code's ("test"). Infra when the job never
  * reached its steps, when only runner setup failed, when the job waits in a queue, or when its log shows a runner loss.
- * A cancelled job is the machine's only when no step after "Set up job" failed or was cancelled: a step cancelled by
- * `timeout-minutes` is a hung test, the code's. Anything else is the change's own failure: a test, a typecheck or a build.
+ * A cancelled job is the code's (a hung test) only when a step after "Set up job" was cancelled and the log says it
+ * exceeded the maximum execution time; a manual or concurrency cancel is the machine's. Anything else is the change's own
+ * failure: a test, a typecheck or a build.
  */
 export function classifyFailure(input: {
   conclusion: string;
@@ -154,7 +176,7 @@ export function classifyFailure(input: {
 }): "infra" | "test" {
   if (RUNNER_LOSS_MARKERS.some((marker) => input.logTail.includes(marker))) return "infra";
   const afterSetup = input.failedSteps.filter((step) => step !== "Set up job");
-  if (input.conclusion === "cancelled") return afterSetup.length === 0 ? "infra" : "test";
+  if (input.conclusion === "cancelled") return afterSetup.length > 0 && TIMEOUT_MARKER.test(input.logTail) ? "test" : "infra";
   if (INFRA_CONCLUSIONS.includes(input.conclusion)) return "infra";
   if (afterSetup.length === 0) return "infra";
   if (input.queueReason !== null) return "infra";
@@ -283,20 +305,30 @@ export function logTail(text: string, max = CI_LOG_TAIL_CHARS): string {
 /** A head that no check reported on for this long probably has no workflow for it (path filters, a merge conflict, no CI). */
 export const NO_CHECKS_AFTER_MS = 10 * 60_000;
 
-/** A check pending for this long on one head is stuck (a hung run, a runner that never came), not slow. */
-export const STUCK_AFTER_MS = 45 * 60_000;
+/** A check that has not started (queued, waiting for a runner) for this long on one head is stuck. */
+export const STUCK_QUEUED_MS = 30 * 60_000;
 
-/** The checks of a head that have been pending longer than STUCK_AFTER_MS (from when they started, else from when the head was seen). */
-export function stuckChecks(pr: Pick<PrCi, "checks" | "headSince">, nowMs: number): CheckRow[] {
-  return pr.checks.filter((check) => check.bucket === "pending" && nowMs - Date.parse(check.startedAt ?? pr.headSince) > STUCK_AFTER_MS);
+/** A check that has been running for this long is stuck: a hung run, not a slow one. */
+export const STUCK_RUNNING_MS = 90 * 60_000;
+
+const NOT_RUNNING = /^(QUEUED|WAITING|PENDING|REQUESTED)$/i;
+
+/** The pending checks that have been in their state longer than the limit of that state: queued for STUCK_QUEUED_MS, running for STUCK_RUNNING_MS. */
+export function stuckChecks(pr: Pick<PrCi, "checks" | "headSince" | "pendingSince">, nowMs: number): CheckRow[] {
+  return pr.checks.filter((check) => {
+    if (check.bucket !== "pending") return false;
+    const since = Date.parse(pr.pendingSince?.[check.name]?.since ?? pr.headSince);
+    return nowMs - since > (check.startedAt === null || NOT_RUNNING.test(check.state) ? STUCK_QUEUED_MS : STUCK_RUNNING_MS);
+  });
 }
 
 /**
  * The key the plugin uses to tell the lead about a PR's CI state once: a new head commit or a new verdict is news,
- * the same pair seen again is not. A pending head is news only when it has no checks (nochecks) or a check stuck for
- * STUCK_AFTER_MS (stuck); otherwise it is just pending.
+ * the same pair seen again is not. A pending head is news only when it has no checks (nochecks) or a check stuck (stuck);
+ * otherwise it is just pending. A PR closed without merging is news of its own (closed).
  */
-export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince">, nowMs: number = Date.now()): string {
+export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince" | "pendingSince"> & { state?: PrCi["state"] }, nowMs: number = Date.now()): string {
+  if (pr.state === "closed") return `${pr.headSha}:closed`;
   if (pr.verdict === "pending") {
     if (pr.checks.length === 0) return `${pr.headSha}:nochecks`;
     if (stuckChecks(pr, nowMs).length) return `${pr.headSha}:stuck`;
@@ -305,12 +337,14 @@ export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "hea
 }
 
 /**
- * Whether the lead is owed a notice about this PR's head: a finished verdict, a head that stayed without checks for
- * NO_CHECKS_AFTER_MS, or a check stuck for STUCK_AFTER_MS. A pending PR whose checks run normally is never told: nothing is
- * asked of the lead.
+ * Whether the lead is owed a notice about this PR: a finished verdict, a head that stayed without checks for
+ * NO_CHECKS_AFTER_MS, a stuck check, or a PR closed without merging while its checks still ran (it had some, and they were not finished). A pending PR whose checks
+ * run normally is never told: nothing is asked of the lead. A merged PR is never told.
  */
-export function noticeDue(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince" | "notified">, nowMs: number): boolean {
+export function noticeDue(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince" | "pendingSince" | "notified"> & { state?: PrCi["state"] }, nowMs: number): boolean {
+  if (pr.state === "merged") return false;
   const key = noticeKey(pr, nowMs);
+  if (pr.state === "closed") return pr.verdict === "pending" && pr.checks.length > 0 && key !== pr.notified;
   if (pr.verdict === "pending") {
     if (key.endsWith(":nochecks") ? nowMs - Date.parse(pr.headSince) < NO_CHECKS_AFTER_MS : !key.endsWith(":stuck")) return false;
   }

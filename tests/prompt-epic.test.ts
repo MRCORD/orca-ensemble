@@ -172,13 +172,40 @@ describe.each([["en", en], ["zh", zh]] as const)("the CI notice of a PR in %s", 
     expect(text).toContain("https://github.com/MRCORD/app/pull/7/checks");
   });
 
-  it("tells a stuck check by name, with the queue reason when there is one", () => {
-    const checks = [{ name: "Checks", workflow: "CI", bucket: "pending" as const, state: "QUEUED", link: "", startedAt: null, completedAt: null }];
-    const text = notice({ verdict: "pending", checks, queue: "starts per hour limit reached" });
-    expect(text).toContain("Checks");
+  it("tells the stuck checks by name and age, not the ones that just run, and says to look before cancelling", () => {
+    const check = (name: string, state: string, startedAt: string | null) => ({ name, workflow: "CI", bucket: "pending" as const, state, link: "", startedAt, completedAt: null });
+    const old = new Date(Date.now() - 40 * 60_000).toISOString();
+    const fresh = new Date(Date.now() - 2 * 60_000).toISOString();
+    const text = notice({
+      verdict: "pending",
+      queue: "starts per hour limit reached",
+      checks: [check("Checks", "QUEUED", null), check("Lint", "QUEUED", null)],
+      pendingSince: { Checks: { state: "QUEUED", since: old }, Lint: { state: "QUEUED", since: fresh } },
+    });
+    expect(text).toMatch(prompts === en ? /Checks \(queued 40 min\)/ : /Checks（排队 40 分钟）/);
+    expect(text).not.toContain("Lint");
     expect(text).toContain("starts per hour limit reached");
-    expect(text).toContain("45");
+    expect(text).toMatch(prompts === en ? /before cancelling anything: it may just be slow/ : /不要急着取消/);
     expect(text).not.toMatch(/path filters|路径过滤/);
+  });
+
+  it("says gh's own message when it refused the plugin's rerun", () => {
+    const text = notice({ verdict: "infra", failure: FAILURE, rerunError: "run 555 cannot be rerun; its workflow file may be broken" });
+    expect(text).toContain("run 555 cannot be rerun; its workflow file may be broken");
+    expect(text).toContain("gh run rerun 555 --failed");
+  });
+
+  it("tells a PR that was closed without merging while its checks ran", () => {
+    const text = notice({ state: "closed", verdict: "pending" });
+    expect(text).toContain("pull/7");
+    expect(text).toMatch(prompts === en ? /closed without merging/ : /被关闭，没有合并/);
+  });
+
+  it("tells which members reported and have no PR, in which repositories", () => {
+    const text = prompts.ciNoPrPrompt([{ title: "auth", branch: "member/auth", repos: ["MRCORD/app", "me/app-fork"] }]);
+    expect(text).toContain("member/auth");
+    expect(text).toContain("MRCORD/app");
+    expect(text).toContain("me/app-fork");
   });
 
   it("tells a head that no check reported on, and never claims the checks are running", () => {

@@ -124,7 +124,9 @@ function authProblem(text: string): string {
 export async function ghStatus(): Promise<GhStatus> {
   const gh = await findCli("gh");
   if (!gh) return { ok: false, reason: "gh-missing", message: "The GitHub CLI (gh) was not found on PATH or in /opt/homebrew/bin, /usr/local/bin or ~/.local/bin." };
-  const r = await run(gh, ["auth", "status", "--active", "-h", "github.com"], GH_TIMEOUT_MS, BUFFER);
+  let r = await run(gh, ["auth", "status", "--active", "-h", "github.com"], GH_TIMEOUT_MS, BUFFER);
+  // An older gh has no --active (it reports every account): ask the way it knows.
+  if (r.code !== 0 && /unknown flag/i.test(r.stderr)) r = await run(gh, ["auth", "status", "-h", "github.com"], GH_TIMEOUT_MS, BUFFER);
   if (r.code === 0) return { ok: true, path: gh };
   const text = `${r.stderr}\n${r.stdout}`;
   const message = authProblem(r.stderr.trim() ? r.stderr : r.stdout);
@@ -179,32 +181,52 @@ export interface PrRef {
   headSha: string;
   state: "open" | "merged" | "closed";
   draft: boolean;
+  /** The branch the PR merges into (`baseRefName`): its required checks are that branch's, which may differ from the worktree's base. */
+  baseRef: string;
 }
 
-const PR_FIELDS = "number,url,headRefOid,state,isDraft";
+const PR_FIELDS = "number,url,headRefOid,state,isDraft,baseRefName";
 
 function toRef(row: any): PrRef {
-  return { number: row.number, url: row.url, headSha: row.headRefOid, state: String(row.state).toLowerCase() as PrRef["state"], draft: row.isDraft === true };
+  return { number: row.number, url: row.url, headSha: row.headRefOid, state: String(row.state).toLowerCase() as PrRef["state"], draft: row.isDraft === true, baseRef: String(row.baseRefName ?? "") };
+}
+
+/** Where the member's branch is, to recognise its PR: its tip commit, and the repository its upstream remote is (a fork the member pushes to). */
+export interface BranchHints {
+  tip: string | null;
+  upstreamRepo: string | null;
+}
+
+/** What the checkout at `cwd` says about `branch`: its tip commit and the github repo of its upstream remote; null where it can't tell. */
+export async function branchHints(cwd: string, branch: string): Promise<BranchHints> {
+  const tip = await run("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], 15_000, BUFFER);
+  const remote = await run("git", ["-C", cwd, "config", "--get", `branch.${branch}.remote`], 15_000, BUFFER);
+  const name = remote.code === 0 ? remote.stdout.trim() : "";
+  let upstreamRepo: string | null = null;
+  if (name && name !== ".") upstreamRepo = await repoOfRemote(cwd, name).catch(() => null);
+  return { tip: tip.code === 0 ? tip.stdout.trim() || null : null, upstreamRepo };
 }
 
 /**
- * The PR of a member's branch: one whose head is `branch` in `repo` itself (a fork's PR with the same branch name is not it),
- * created after `since` (the member's start: an older PR of a reused branch name is not its work). An open one first, else the
- * newest; null when there is none.
+ * The PR of a member's branch: one whose head is `branch` in `repo` (or in the repo of the branch's upstream remote, where a
+ * member pushing to a fork opens it) and not another fork's PR of the same branch name; created after `since` (the member's
+ * start: an older PR of a reused branch name is not its work), unless its head commit is the branch's tip, which it then is.
+ * An open one first, else the newest; null when there is none.
  */
-export async function findPr(repo: string, branch: string, since: string): Promise<PrRef | null> {
+export async function findPr(repo: string, branch: string, since: string, hints: BranchHints = { tip: null, upstreamRepo: null }): Promise<PrRef | null> {
   const r = await gh(["pr", "list", "-R", repo, "--head", branch, "--state", "all", "--json", `${PR_FIELDS},headRepositoryOwner,headRepository,createdAt`, "--limit", "30"]);
   const rows = r.code === 0 ? parseJson(r.stdout) : undefined;
   if (!Array.isArray(rows)) throw failed("gh pr list", r);
   const after = Date.parse(since);
+  const heads = [repo, hints.upstreamRepo].filter((entry): entry is string => !!entry).map((entry) => entry.toLowerCase());
   const mine = rows
-    .filter((row) => `${row.headRepositoryOwner?.login}/${row.headRepository?.name}`.toLowerCase() === repo.toLowerCase() && !(Date.parse(row.createdAt) < after))
+    .filter((row) => heads.includes(`${row.headRepositoryOwner?.login}/${row.headRepository?.name}`.toLowerCase()) && (!(Date.parse(row.createdAt) < after) || (!!hints.tip && row.headRefOid === hints.tip)))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const row = mine.find((entry) => String(entry.state).toUpperCase() === "OPEN") ?? mine[0];
   return row ? toRef(row) : null;
 }
 
-/** A PR by its number: its head commit, state and draft flag now. */
+/** A PR by its number: its head commit, base branch, state and draft flag now. */
 export async function prView(repo: string, number: number): Promise<PrRef> {
   const r = await gh(["pr", "view", String(number), "-R", repo, "--json", PR_FIELDS]);
   const row = r.code === 0 ? parseJson(r.stdout) : undefined;
@@ -235,41 +257,48 @@ function toRow(raw: Record<string, unknown>): CheckRow {
 const CHECK_FIELDS = "name,workflow,bucket,state,link,startedAt,completedAt";
 
 const REQUIRED_CACHE_MS = 10 * 60_000;
-const requiredCache = new Map<string, { required: boolean; at: number }>();
+const requiredCache = new Map<string, { names: string[]; at: number }>();
 
 /**
- * Whether the base branch requires any status check, from its rulesets (`rules/branches`) and its classic branch protection
- * (`required_status_checks`; 404 = none). `gh pr checks --required` prints "no required checks reported" both when nothing is
- * required and when something is required that has not reported yet, so that message cannot tell them apart; this can. Read
- * once per repo and branch every 10 minutes. A source that cannot be read (403 on protection for a non-admin) is ignored
- * while the other one answered; both unreadable is an error.
+ * The names of the status checks the base branch requires, from its branch record (`branches/<base>`, whose `protection`
+ * is readable with read access; the `protection/required_status_checks` endpoint is admin-only and answers a non-admin 404
+ * as if nothing were required) and its rulesets (`rules/branches/<base>`). The two are joined. `null` when it can't be told:
+ * a source that failed and no names from the other. A failed read is never cached; a good one is, per repo and branch, for
+ * 10 minutes.
  */
-export async function requiresChecks(repo: string, branch: string): Promise<boolean> {
-  const key = `${repo}@${branch}`.toLowerCase();
+export async function requiredChecks(repo: string, base: string): Promise<string[] | null> {
+  const key = `${repo}@${base}`.toLowerCase();
   const hit = requiredCache.get(key);
-  if (hit && Date.now() - hit.at < REQUIRED_CACHE_MS) return hit.required;
-  const encoded = branch.split("/").map(encodeURIComponent).join("/");
+  if (hit && Date.now() - hit.at < REQUIRED_CACHE_MS) return hit.names;
+  const encoded = base.split("/").map(encodeURIComponent).join("/");
+  const names = new Set<string>();
+  let unreadable = false;
+  const branch = await gh(["api", `repos/${repo}/branches/${encoded}`]);
+  const record = branch.code === 0 ? parseJson(branch.stdout) : undefined;
+  if (record && typeof record === "object") {
+    const protection = record.protection?.required_status_checks;
+    for (const context of Array.isArray(protection?.contexts) ? protection.contexts : []) names.add(String(context));
+    for (const entry of Array.isArray(protection?.checks) ? protection.checks : []) if (entry?.context) names.add(String(entry.context));
+  } else unreadable = true;
   const rules = await gh(["api", `repos/${repo}/rules/branches/${encoded}`]);
   const ruleList = rules.code === 0 ? parseJson(rules.stdout) : undefined;
-  const byRules = Array.isArray(ruleList) && ruleList.some((rule) => rule?.type === "required_status_checks");
-  const protection = await gh(["api", `repos/${repo}/branches/${encoded}/protection/required_status_checks`]);
-  const body = protection.code === 0 ? parseJson(protection.stdout) : undefined;
-  const byProtection = !!body && ((Array.isArray(body.contexts) && body.contexts.length > 0) || (Array.isArray(body.checks) && body.checks.length > 0));
-  const none = /HTTP 404|Not Found|not protected/i.test(protection.stderr);
-  if (!byRules && !byProtection && !Array.isArray(ruleList) && protection.code !== 0 && !none) throw failed("gh api required status checks", protection);
-  const required = byRules || byProtection;
-  requiredCache.set(key, { required, at: Date.now() });
-  return required;
+  if (Array.isArray(ruleList)) {
+    for (const rule of ruleList) if (rule?.type === "required_status_checks") for (const entry of Array.isArray(rule.parameters?.required_status_checks) ? rule.parameters.required_status_checks : []) if (entry?.context) names.add(String(entry.context));
+  } else unreadable = true;
+  if (unreadable && names.size === 0) return null;
+  const list = [...names];
+  if (!unreadable) requiredCache.set(key, { names: list, at: Date.now() });
+  return list;
 }
 
 /**
- * The checks of a PR's head commit: the required ones, or every check when the base branch requires none. gh exits 8 while
- * checks are pending and 1 when one failed, yet prints the JSON, so stdout decides, not the exit code. A PR whose checks have
- * not been created yet, or whose required ones have not reported, gives an empty list (still pending).
+ * Every check of a PR's head commit, required or not: the sweep decides which of them settle the verdict (see
+ * requiredChecks), and reads the rest for queue and refusal detection, stuck checks and failures. gh exits 8 while checks are
+ * pending and 1 when one failed, yet prints the JSON, so stdout decides, not the exit code. A PR whose checks have not been
+ * created yet gives an empty list.
  */
-export async function prChecks(repo: string, pr: number, baseBranch: string): Promise<CheckRow[]> {
-  const required = await requiresChecks(repo, baseBranch);
-  const r = await gh(["pr", "checks", String(pr), "-R", repo, ...(required ? ["--required"] : []), "--json", CHECK_FIELDS]);
+export async function prChecks(repo: string, pr: number): Promise<CheckRow[]> {
+  const r = await gh(["pr", "checks", String(pr), "-R", repo, "--json", CHECK_FIELDS]);
   const rows = parseJson(r.stdout);
   if (Array.isArray(rows)) return rows.map((row) => toRow(row as Record<string, unknown>));
   if (/no (required )?checks reported/i.test(r.stderr)) return [];
