@@ -463,7 +463,7 @@ describe("the lead view's members show their worktree", () => {
 
   it("shows name, branch and the linked issue number of a member's worktree", async () => {
     await member("m1", { id: "wt1", path: tmpdir(), name: "api-1", branch: "feat/api", base: "main", issue: ISSUE_URL });
-    expect((await viewOf("m1")).worktree).toEqual({ name: "api-1", branch: "feat/api", path: tmpdir(), removed: false, issue: { number: 12, url: ISSUE_URL }, pr: null });
+    expect((await viewOf("m1")).worktree).toEqual({ name: "api-1", branch: "feat/api", path: tmpdir(), removed: false, issue: { number: 12, url: ISSUE_URL }, pr: null, ciError: null });
   });
 
   it("gives a bare issue number without a link, and no number to a URL that ends without one", async () => {
@@ -480,6 +480,6 @@ describe("the lead view's members show their worktree", () => {
 
   it("marks a worktree the lead released as removed, even though its folder is still there", async () => {
     await member("m4", { id: "wt4", path: tmpdir(), name: "api-4", branch: "b4", base: "main", removedAt: new Date().toISOString() });
-    expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: tmpdir(), removed: true, issue: null, pr: null });
+    expect((await viewOf("m4")).worktree).toEqual({ name: "api-4", branch: "b4", path: tmpdir(), removed: true, issue: null, pr: null, ciError: null });
   });
  });

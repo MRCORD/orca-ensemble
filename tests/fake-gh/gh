@@ -1,11 +1,19 @@
 #!/bin/sh
 # A fake `gh` for tests/gh.test.ts: answers from files in $FAKE_GH_DIR named after the command, so a test says what gh
-# prints and how it exits. Key: "<arg1>_<arg2>", plus ".required" when --required is given, ".log" for --log-failed and ".job" more when --job is given.
+# prints and how it exits (`.sleep` holds seconds to wait first, to hold a call open while a test does something else). Key: "<arg1>_<arg2>", plus ".required" when --required is given, ".log" for --log-failed and ".job" more when --job is given.
 key="$1_$2"
+# `gh api <path>`: the key is the REST path without its query, `/` as `_` (api_repos_o_r_pulls_12_files).
+if [ "$1" = "api" ]; then
+  for arg in "$@"; do
+    case "$arg" in repos/*) key="api_$(printf '%s' "${arg%%\?*}" | tr '/' '_')";; esac
+  done
+fi
 case " $* " in *" --required "*) key="$key.required";; esac
 case " $* " in *" --log-failed "*) key="$key.log";; esac
 case " $* " in *" --job "*) key="$key.job";; esac
+case " $* " in *" --json additions,"*) key="$key.totals";; esac
 echo "$*" >> "$FAKE_GH_DIR/calls"
+[ -f "$FAKE_GH_DIR/$key.sleep" ] && sleep "$(cat "$FAKE_GH_DIR/$key.sleep")"
 [ -f "$FAKE_GH_DIR/$key.out" ] && cat "$FAKE_GH_DIR/$key.out"
 [ -f "$FAKE_GH_DIR/$key.err" ] && cat "$FAKE_GH_DIR/$key.err" >&2
 code=0

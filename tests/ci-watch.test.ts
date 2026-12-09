@@ -9,8 +9,9 @@ import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapt
 import { prCiView } from "../src/shared/ci";
 import type { Api } from "../src/worker/api";
 import { handleClient } from "../src/worker/client";
-import { followPrs, handleShim, initCollaboration } from "../src/worker/collab";
+import { followPrs, handleShim, initCollaboration, tellLeadCi } from "../src/worker/collab";
 import { lookup, resetCliCache } from "../src/worker/gh";
+import { runView } from "../src/worker/api";
 import { Store, type LeadSession, type MemberSession } from "../src/worker/store";
 
 const worker: OrcaWorker = {
@@ -32,7 +33,10 @@ class FakeOrca extends OrcaAdapter {
   constructor() {
     super({ ...worker, log: (message: string) => void this.logged.push(message) });
   }
+  /** Orca refuses every message. */
+  failSend = false;
   override async send(terminalId: string, text: string) {
+    if (this.failSend) throw new Error("Orca refused the message");
     this.sent.push({ terminalId, text });
     return true;
   }
@@ -79,7 +83,22 @@ function say(key: string, out: string | object, code = 0, err = "") {
 const calls = (): string[] => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n") : []);
 const callsOf = (prefix: string) => calls().filter((line) => line.startsWith(prefix));
 
-const prList = (head: string, state = "OPEN") => say("pr_list", [{ number: 12, url: PR_URL, headRefOid: head, state, isDraft: false }]);
+/** What the PR is now: found by branch (`pr list`), read by number (`pr view`). */
+const prList = (head: string, state = "OPEN", number = 12, createdAt = "2026-12-08T10:01:00Z") => {
+  const url = `https://github.com/MRCORD/app/pull/${number}`;
+  say("pr_list", [{ number, url, headRefOid: head, state, isDraft: false, headRepositoryOwner: { login: "MRCORD" }, headRepository: { name: "app" }, createdAt }]);
+  say("pr_view", { number, url, headRefOid: head, state, isDraft: false });
+};
+/** The base branch requires the gate (`required`), or nothing. */
+const requires = (required: boolean) => {
+  say("api_repos_MRCORD_app_rules_branches_main", required ? [{ type: "required_status_checks" }] : []);
+  say("api_repos_MRCORD_app_branches_main_protection_required_status_checks", "", 1, "gh: Not Found (HTTP 404)\n");
+};
+/** The files of PR 12 as the REST list gives them, with the totals `gh pr view` reports. */
+const files = (list: { filename: string; previous_filename?: string; additions?: number; deletions?: number }[], reportedFiles = list.length) => {
+  say("api_repos_MRCORD_app_pulls_12_files", list.map((f) => ({ additions: 1, deletions: 0, ...f })));
+  say("pr_view.totals", { changedFiles: reportedFiles, additions: list.reduce((n, f) => n + (f.additions ?? 1), 0), deletions: list.reduce((n, f) => n + (f.deletions ?? 0), 0) });
+};
 const check = (name: string, bucket: string, extra: object = {}) => ({ name, workflow: "CI", bucket, state: bucket === "pending" ? "IN_PROGRESS" : bucket.toUpperCase(), link: "https://github.com/MRCORD/app/actions/runs/77/job/3", startedAt: "2026-12-08T10:00:00Z", completedAt: bucket === "pending" ? "0001-01-01T00:00:00Z" : "2026-12-08T10:05:00Z", ...extra });
 const checks = (rows: object[], code = 0) => say("pr_checks.required", rows, code);
 
@@ -147,6 +166,7 @@ beforeEach(async () => {
   await addMember("term_m1", "member/auth");
   fake.setState("lead1", "done");
   prList(HEAD_A);
+  requires(true);
 });
 
 afterEach(() => {
@@ -160,7 +180,7 @@ describe("following a member's PR", () => {
   it("finds the PR of the branch in the repository of the base's remote, not the fork's upstream", async () => {
     checks([check("Validate & Test", "pending")], 8);
     await followPrs();
-    expect(callsOf("pr list")[0]).toBe("pr list -R MRCORD/app --head member/auth --state all --json number,url,headRefOid,state,isDraft --limit 1");
+    expect(callsOf("pr list")[0]).toBe("pr list -R MRCORD/app --head member/auth --state all --json number,url,headRefOid,state,isDraft,headRepositoryOwner,headRepository,createdAt --limit 30");
     expect(prOf()).toMatchObject({ number: 12, repo: "MRCORD/app", headSha: HEAD_A, state: "open", verdict: "pending" });
     expect(ciEvents()).toEqual([`start:${PR_URL}`]);
     expect(fake.toLead()).toEqual([]);
@@ -203,7 +223,7 @@ describe("following a member's PR", () => {
     expect(fake.toLead()).toHaveLength(1);
 
     checks([check("Validate & Test", "pass")]);
-    say("pr_view", { files: [{ path: "src/cart.ts", additions: 4, deletions: 1 }, { path: "pnpm-lock.yaml", additions: 30, deletions: 10 }] });
+    files([{ filename: "src/cart.ts", additions: 4, deletions: 1 }, { filename: "pnpm-lock.yaml", additions: 30, deletions: 10 }]);
     await followPrs();
     expect(prOf()).toMatchObject({ verdict: "pass", gate: { ok: false } });
     expect(fake.toLead()).toHaveLength(2);
@@ -217,7 +237,7 @@ describe("following a member's PR", () => {
 
   it("tells a green PR that anyone may merge to merge it", async () => {
     checks([check("Validate & Test", "pass")]);
-    say("pr_view", { files: [{ path: "src/cart.ts", additions: 4, deletions: 1 }] });
+    files([{ filename: "src/cart.ts", additions: 4, deletions: 1 }]);
     await followPrs();
     expect(prOf().gate).toEqual({ ok: true, reasons: [] });
     expect(fake.toLead()).toHaveLength(1);
@@ -263,7 +283,7 @@ describe("following a member's PR", () => {
 
   it("stops following a merged PR: no more gh calls for it", async () => {
     checks([check("Validate & Test", "pass")]);
-    say("pr_view", { files: [{ path: "src/cart.ts", additions: 1, deletions: 1 }] });
+    files([{ filename: "src/cart.ts", additions: 1, deletions: 1 }]);
     await followPrs();
     prList(HEAD_A, "MERGED");
     await followPrs();
@@ -275,22 +295,27 @@ describe("following a member's PR", () => {
     expect(calls().length).toBe(before);
   });
 
-  it("survives a gh that is missing, says so in the lead's status, and carries on when it is back", async () => {
+  it("survives a gh that is missing, tells the lead once, shows it in the status, and carries on when gh is back", async () => {
     process.env.PATH = "/usr/bin:/bin";
     resetCliCache();
     await expect(followPrs()).resolves.toBeUndefined();
-    expect(fake.logged.filter((line) => line.includes("CI is not followed"))).toHaveLength(1);
+    expect(store.member("term_m1")!.ciError).toMatchObject({ kind: "gh-missing", message: expect.stringContaining("not found"), told: true });
+    expect(fake.logged.filter((line) => line.includes("The GitHub CLI (gh) was not found"))).toHaveLength(1);
+    expect(fake.toLead()).toHaveLength(1);
+    expect(fake.toLead()[0]).toMatch(/can't be followed: The GitHub CLI \(gh\) was not found/);
+    expect(fake.toLead()[0]).toContain("member/auth");
     await followPrs();
-    expect(fake.logged.filter((line) => line.includes("CI is not followed"))).toHaveLength(1);
-    const missing = await status();
-    expect(missing.text).toMatch(/not followed: The GitHub CLI \(gh\) was not found/);
+    expect(fake.toLead()).toHaveLength(1);
+    expect(fake.logged.filter((line) => line.includes("The GitHub CLI (gh) was not found"))).toHaveLength(1);
+    expect((await status()).text).toMatch(/auth#1: CI can't be followed: The GitHub CLI/);
 
+    // Installed later: the next sweep finds it, without a restart.
     process.env.PATH = `${FAKE_BIN}:${savedPath}`;
-    resetCliCache();
     checks([check("Validate & Test", "pending")], 8);
     await followPrs();
     expect(prOf()).toMatchObject({ number: 12, verdict: "pending" });
-    expect((await status()).text).not.toMatch(/not followed/);
+    expect(store.member("term_m1")!.ciError).toBeUndefined();
+    expect((await status()).text).not.toMatch(/can't be followed/);
   });
 
   it("tells a lead that was busy on a later sweep, once", async () => {
@@ -338,12 +363,20 @@ describe("following a member's PR", () => {
     expect(fake.toLead()).toHaveLength(1);
   });
 
-  it("never tells a pending head that has checks, however long they run", async () => {
+  it("does not tell a pending head whose checks run until one is stuck for 45 minutes, and then once", async () => {
     checks([check("Validate & Test", "pending")], 8);
     await followPrs();
-    vi.setSystemTime(T0 + 3 * 3600_000);
+    vi.setSystemTime(T0 + 44 * 60_000);
     await followPrs();
     expect(fake.toLead()).toEqual([]);
+    vi.setSystemTime(T0 + 46 * 60_000);
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
+    expect(fake.toLead()[0]).toMatch(/pending for over 45 minutes on a1a1a1a: Validate & Test/);
+    expect(prOf().notified).toBe(`${HEAD_A}:stuck`);
+    vi.setSystemTime(T0 + 3 * 3600_000);
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
   });
 });
 
@@ -384,6 +417,17 @@ describe("a check that waits for an instabox machine", () => {
     expect(fake.toLead()).toHaveLength(1);
   });
 
+  it("names the run of the pending check that is the refused job, and tells the lead to cancel it first", async () => {
+    checks([check("Lint", "pending", { state: "QUEUED", startedAt: null, link: "https://github.com/MRCORD/app/actions/runs/77/job/1" }), check("Tests", "pending", { state: "QUEUED", startedAt: null, link: "https://github.com/MRCORD/app/actions/runs/88/job/2" })], 8);
+    instabox([job({ job: "Lint", state: "waiting", reason: "busy" }), job({ job: "Tests", state: "refused", reason: "limit" })]);
+    await followPrs();
+    vi.setSystemTime(T0 + 2 * 60_000);
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "infra", failure: { runId: 88, job: "Tests", link: "https://github.com/MRCORD/app/actions/runs/88/job/2" } });
+    expect(fake.toLead()[0]).toContain("gh run cancel 88");
+    expect(fake.toLead()[0]).not.toMatch(/gh run (cancel|rerun) 0/);
+  });
+
   it("asks instabox once per sweep for all PRs", async () => {
     await addMember("term_m2", "member/docs");
     queued();
@@ -400,13 +444,249 @@ describe("a check that waits for an instabox machine", () => {
 describe("the lead's view of the PRs", () => {
   it("lists each followed PR in agent-team status", async () => {
     checks([check("Validate & Test", "pass"), check("Typecheck", "pass")]);
-    say("pr_view", { files: [{ path: ".github/workflows/ci.yml", additions: 3, deletions: 0 }] });
+    files([{ filename: ".github/workflows/ci.yml", additions: 3, deletions: 0 }]);
     await followPrs();
     const text = (await status()).text ?? "";
     expect(text).toContain("PR CI:");
     expect(text).toMatch(/auth#1: #12 checks passed \(2\/2 passed\)/);
     expect(text).toMatch(/a human must merge: .*ci\.yml/);
     expect(text).toContain(PR_URL);
+  });
+});
+
+describe("the merge gate sees the whole PR", () => {
+  it("gates a 120-file PR whose lockfile is the 110th file", async () => {
+    checks([check("Validate & Test", "pass")]);
+    files(Array.from({ length: 120 }, (_, i) => ({ filename: i === 109 ? "pnpm-lock.yaml" : `src/f${i}.ts` })));
+    await followPrs();
+    expect(prOf().gate).toMatchObject({ ok: false, reasons: [expect.stringContaining("pnpm-lock.yaml")] });
+    expect(fake.toLead()[0]).toMatch(/human must merge/);
+  });
+
+  it("gates a rename out of .github", async () => {
+    checks([check("Validate & Test", "pass")]);
+    files([{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml" }]);
+    await followPrs();
+    expect(prOf().gate).toMatchObject({ ok: false, reasons: [expect.stringContaining(".github/workflows/ci.yml")] });
+  });
+
+  it("gates a PR whose file list is shorter than what GitHub reports, naming why", async () => {
+    checks([check("Validate & Test", "pass")]);
+    files([{ filename: "src/a.ts" }, { filename: "src/b.ts" }], 120);
+    await followPrs();
+    expect(prOf().gate!.ok).toBe(false);
+    expect(prOf().gate!.reasons[0]).toMatch(/file list was incomplete: 2 of 120/);
+  });
+});
+
+describe("a head that runs again after it finished", () => {
+  it("tells the lead of an infrastructure failure again when it fails again on the same commit after a rerun", async () => {
+    checks([check("Validate & Test", "fail")], 1);
+    runnerLoss();
+    say("run_rerun", "", 1, "run 77 cannot be rerun\n");
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
+    expect(prOf()).toMatchObject({ verdict: "infra", notified: `${HEAD_A}:infra` });
+
+    // The lead reruns the job itself: the same head runs again, so its next finish is news again.
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "pending", notified: null });
+    checks([check("Validate & Test", "fail", { completedAt: "2026-12-08T10:09:00Z" })], 1);
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "infra", notified: `${HEAD_A}:infra` });
+    expect(fake.toLead()).toHaveLength(2);
+  });
+});
+
+describe("two sweeps never undo each other", () => {
+  it("keeps a notice that was marked sent while the sweep waited for gh", async () => {
+    fake.setState("lead1", "working");
+    checks([check("Validate & Test", "fail")], 1);
+    testFailure();
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "fail", notified: null });
+
+    // The next read differs (a new completion time), so the sweep writes; gh holds it open while the lead's turn ends.
+    checks([check("Validate & Test", "fail", { completedAt: "2026-12-08T10:06:00Z" })], 1);
+    writeFileSync(join(dir, "pr_checks.required.sleep"), "0.6");
+    const before = callsOf("pr checks").length;
+    const sweep = followPrs();
+    await vi.waitFor(() => expect(callsOf("pr checks").length).toBe(before + 1));
+    fake.setState("lead1", "done");
+    await tellLeadCi("lead1");
+    expect(prOf().notified).toBe(`${HEAD_A}:fail`);
+    await sweep;
+    expect(prOf().notified).toBe(`${HEAD_A}:fail`);
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
+  });
+});
+
+describe("when CI can't be followed", () => {
+  it("tells the lead at once of an error that does not pass (a SAML 403), once, and shows it in the views", async () => {
+    say("pr_list", "", 1, "GraphQL: Resource protected by organization SAML enforcement (HTTP 403)\n");
+    await followPrs();
+    expect(store.member("term_m1")!.ciError).toMatchObject({ kind: "gh-failed", message: expect.stringContaining("SAML") });
+    expect(fake.toLead()).toHaveLength(1);
+    expect(fake.toLead()[0]).toContain("SAML");
+    expect(runView(store.get("run_ci")!, (id) => store.member(id)).members[0]!.ciError).toContain("SAML");
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
+  });
+
+  it("waits for a transient error to repeat before it tells the lead", async () => {
+    say("pr_list", "", 1, "error connecting to api.github.com\n");
+    await followPrs();
+    await followPrs();
+    expect(store.member("term_m1")!.ciError).toBeUndefined();
+    expect(fake.toLead()).toEqual([]);
+    await followPrs();
+    expect(store.member("term_m1")!.ciError).toBeDefined();
+    expect(fake.toLead()).toHaveLength(1);
+    expect(fake.logged.filter((line) => line.includes("error connecting"))).toHaveLength(1);
+  });
+
+  it("tells the lead when the base's remote is not a GitHub repository, with git's message", async () => {
+    execFileSync("git", ["-C", repo, "remote", "add", "lab", "https://gitlab.com/a/b.git"]);
+    const member = store.member("term_m1")!;
+    await store.patchMember("term_m1", { worktree: { ...member.worktree!, base: "lab/main" } });
+    await followPrs();
+    expect(store.member("term_m1")!.ciError).toMatchObject({ kind: "no-repo", message: expect.stringContaining("gitlab.com") });
+    expect(fake.toLead()[0]).toContain("gitlab.com");
+  });
+
+  it("clears the error when a read works again, and tells the lead again if it comes back", async () => {
+    process.env.PATH = "/usr/bin:/bin";
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(1);
+    process.env.PATH = `${FAKE_BIN}:${savedPath}`;
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    expect(store.member("term_m1")!.ciError).toBeUndefined();
+    process.env.PATH = "/usr/bin:/bin";
+    resetCliCache();
+    await followPrs();
+    expect(fake.toLead()).toHaveLength(2);
+  });
+
+  it("logs a notice the lead could not be sent once, not silently and not every sweep", async () => {
+    fake.failSend = true;
+    checks([check("Validate & Test", "fail")], 1);
+    testFailure();
+    await followPrs();
+    await followPrs();
+    expect(fake.logged.filter((line) => line.includes("could not be sent: Orca refused the message"))).toHaveLength(1);
+    expect(prOf().notified).toBeNull();
+  });
+});
+
+describe("which checks count", () => {
+  it("reads every check when the base branch requires none", async () => {
+    requires(false);
+    say("pr_checks", [check("lint", "pass")]);
+    files([{ filename: "src/a.ts" }]);
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "pass", checks: [expect.objectContaining({ name: "lint" })] });
+    expect(callsOf("pr checks").at(-1)).not.toContain("--required");
+  });
+
+  it("stays pending, not green on other checks, while a required check has not reported", async () => {
+    say("pr_checks.required", "", 1, "no required checks reported on the 'member/auth' branch\n");
+    say("pr_checks", [check("lint", "pass")]);
+    await followPrs();
+    expect(prOf()).toMatchObject({ verdict: "pending", checks: [] });
+    expect(callsOf("pr checks").every((line) => line.includes("--required"))).toBe(true);
+  });
+});
+
+describe("which PR is the member's", () => {
+  it("reads an open PR by its number after it is found", async () => {
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    await followPrs();
+    expect(callsOf("pr list")).toHaveLength(1);
+    expect(callsOf("pr view 12 -R MRCORD/app --json number,url,headRefOid,state,isDraft")).toHaveLength(1);
+  });
+
+  it("ignores a PR from before the member started", async () => {
+    prList(HEAD_A, "OPEN", 12, "2026-12-01T10:00:00Z");
+    await followPrs();
+    expect(store.member("term_m1")!.pr).toBeUndefined();
+  });
+
+  it("keeps looking after a PR was closed without merging, and follows the new one", async () => {
+    prList(HEAD_A, "CLOSED");
+    await followPrs();
+    expect(prOf()).toMatchObject({ number: 12, state: "closed" });
+    await followPrs();
+    expect(ciEvents().filter((event) => event.startsWith("close:"))).toEqual(["close:closed"]);
+
+    prList(HEAD_B, "OPEN", 13, "2026-12-08T11:00:00Z");
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    expect(prOf()).toMatchObject({ number: 13, state: "open", headSha: HEAD_B });
+    expect(ciEvents().filter((event) => event.startsWith("start:"))).toHaveLength(2);
+  });
+
+  it("follows a reopened PR", async () => {
+    prList(HEAD_A, "CLOSED");
+    await followPrs();
+    prList(HEAD_A, "OPEN");
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    expect(prOf()).toMatchObject({ number: 12, state: "open" });
+  });
+});
+
+describe("reading a red head", () => {
+  const link = (run: number) => `https://github.com/MRCORD/app/actions/runs/${run}/job/${run}`;
+
+  it("reruns every failed run of the head once, and tells the lead only of the failures after the plugin's reruns", async () => {
+    runnerLoss();
+    checks([check("Tests", "fail", { link: link(77) }), check("Build", "fail", { link: link(78) })], 1);
+    await followPrs();
+    expect(callsOf("run rerun")).toEqual(["run rerun 77 -R MRCORD/app --failed", "run rerun 78 -R MRCORD/app --failed"]);
+    expect(prOf()).toMatchObject({ verdict: "pending", rerunRuns: [77, 78] });
+    expect(fake.toLead()).toEqual([]);
+
+    vi.setSystemTime(T0 + 5 * 60_000);
+    checks([check("Tests", "fail", { link: link(77), completedAt: "2026-12-08T10:09:00Z" }), check("Build", "fail", { link: link(78), completedAt: "2026-12-08T10:09:00Z" })], 1);
+    await followPrs();
+    expect(callsOf("run rerun")).toHaveLength(2);
+    expect(prOf().verdict).toBe("infra");
+    expect(fake.toLead()[0]).toMatch(/again after the plugin reran/);
+  });
+
+  it("does not rerun or tell anyone when the run has no failed job in its latest attempt", async () => {
+    say("run_view", { jobs: [{ databaseId: 3, name: "Tests (api)", conclusion: "success", url: link(77), steps: [] }] });
+    checks([check("Validate & Test", "fail")], 1);
+    await followPrs();
+    expect(callsOf("run rerun")).toEqual([]);
+    expect(prOf()).toMatchObject({ verdict: "pending", failure: null });
+    expect(fake.toLead()).toEqual([]);
+  });
+
+  it("reads a step cut off by its timeout as the code's failure, not the machine's", async () => {
+    say("run_view", { jobs: [{ databaseId: 3, name: "Tests (api)", conclusion: "cancelled", url: link(77), steps: [{ name: "Set up job", conclusion: "success" }, { name: "Run the tests", conclusion: "cancelled" }] }] });
+    say("run_view.log.job", "Tests (api)\tRun the tests\tts still running…\n");
+    checks([check("Validate & Test", "cancel")], 1);
+    await followPrs();
+    expect(callsOf("run rerun")).toEqual([]);
+    expect(prOf()).toMatchObject({ verdict: "fail", failure: { job: "Tests (api)", step: "Run the tests" } });
+    expect(fake.toLead()).toHaveLength(1);
+  });
+});
+
+describe("checkedAt", () => {
+  it("is written on every successful read, even when nothing else changed", async () => {
+    checks([check("Validate & Test", "pending")], 8);
+    await followPrs();
+    const first = prOf().checkedAt;
+    vi.setSystemTime(T0 + 60_000);
+    await followPrs();
+    expect(prOf().checkedAt).not.toBe(first);
+    expect(prOf().checkedAt).toBe(new Date(T0 + 60_000).toISOString());
   });
 });
 

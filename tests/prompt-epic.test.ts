@@ -149,18 +149,36 @@ describe.each([["en", en], ["zh", zh]] as const)("the CI notice of a PR in %s", 
   });
 
   it("tells a failed rerun from a rerun the plugin could not make", () => {
-    const again = notice({ verdict: "infra", failure: FAILURE, rerunSha: "abcdef1234567890" });
+    const again = notice({ verdict: "infra", failure: FAILURE, rerunSha: "abcdef1234567890", rerunRuns: [555] });
     const refused = notice({ verdict: "infra", failure: FAILURE, rerunSha: null });
     expect(again).not.toContain("gh run rerun");
     expect(refused).toContain("gh run rerun 555 --failed");
     for (const text of [again, refused]) expect(text).toContain(FAILURE.link);
   });
 
-  it("says why when instabox refused the job: no automatic rerun, the cause named", () => {
-    const text = notice({ verdict: "infra", failure: { runId: 0, job: "Checks", step: null, link: "https://github.com/MRCORD/app/actions/runs/555/job/1", logTail: "instabox refused the job: starts per hour limit reached" } });
+  it("says why when instabox refused the job: no automatic rerun, the cause named, cancel the stuck run first", () => {
+    const refused = { ...FAILURE, step: null, logTail: "instabox refused the job: starts per hour limit reached" };
+    const text = notice({ verdict: "infra", failure: refused });
     expect(text).toContain("starts per hour limit reached");
-    expect(text).toContain("gh run rerun <run> --failed");
+    expect(text).toContain("gh run cancel 555");
+    expect(text).toContain("gh run rerun 555 --failed");
+    expect(text.indexOf("gh run cancel")).toBeLessThan(text.indexOf("gh run rerun"));
     expect(text).toContain(prompts === en ? "refused" : "拒绝");
+  });
+
+  it("never prints run 0 for a refused job: it gives the PR's checks link", () => {
+    const text = notice({ verdict: "infra", failure: { ...FAILURE, runId: 0, step: null, logTail: "instabox refused the job: limit" } });
+    expect(text).not.toMatch(/gh run (cancel|rerun) 0/);
+    expect(text).toContain("https://github.com/MRCORD/app/pull/7/checks");
+  });
+
+  it("tells a stuck check by name, with the queue reason when there is one", () => {
+    const checks = [{ name: "Checks", workflow: "CI", bucket: "pending" as const, state: "QUEUED", link: "", startedAt: null, completedAt: null }];
+    const text = notice({ verdict: "pending", checks, queue: "starts per hour limit reached" });
+    expect(text).toContain("Checks");
+    expect(text).toContain("starts per hour limit reached");
+    expect(text).toContain("45");
+    expect(text).not.toMatch(/path filters|路径过滤/);
   });
 
   it("tells a head that no check reported on, and never claims the checks are running", () => {
@@ -168,6 +186,14 @@ describe.each([["en", en], ["zh", zh]] as const)("the CI notice of a PR in %s", 
     expect(text).toContain("abcdef1");
     expect(text).toMatch(prompts === en ? /path filters/ : /路径过滤/);
     expect(text).not.toMatch(/still running|仍在运行/);
+  });
+
+  it("tells the lead which branches' CI can't be followed, and what to do", () => {
+    const text = prompts.ciBlockedPrompt([{ title: "auth", branch: "member/auth", message: "gh is not signed in" }, { title: "docs", branch: "member/docs", message: "HTTP 403 SAML" }]);
+    expect(text).toContain("gh is not signed in");
+    expect(text).toContain("HTTP 403 SAML");
+    expect(text).toContain("member/docs");
+    expect(text).toContain("gh pr checks <pr>");
   });
 
   it("covers several PRs in one message", () => {

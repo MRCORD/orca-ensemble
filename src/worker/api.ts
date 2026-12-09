@@ -40,7 +40,7 @@ export interface ApiDeps {
   presetEdits?: PresetEdits;
 }
 
-export function runView(run: Run, memberOf: (agentId: string) => Pick<MemberSession, "agent" | "model" | "pr"> | undefined = () => undefined): RunView {
+export function runView(run: Run, memberOf: (agentId: string) => Pick<MemberSession, "agent" | "model" | "pr" | "ciError"> | undefined = () => undefined): RunView {
   return {
     id: run.id,
     mode: run.mode,
@@ -55,7 +55,7 @@ export function runView(run: Run, memberOf: (agentId: string) => Pick<MemberSess
     brief: run.brief ? { title: run.brief.title, goal: run.brief.goal, acceptance: run.brief.acceptance } : null,
     members: run.members.map((member) => {
       const record = memberOf(member.agentId);
-      return { role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: excerpt(member.task, 280), retired: member.retired, agent: record?.agent ?? null, model: record?.model ?? null, pr: record?.pr ? prCiView(record.pr) : null };
+      return { role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: excerpt(member.task, 280), retired: member.retired, agent: record?.agent ?? null, model: record?.model ?? null, pr: record?.pr ? prCiView(record.pr) : null, ciError: record?.ciError?.message ?? null };
     }),
     tasks: run.tasks.map((task) => ({ id: task.id, title: excerpt(task.title, 160), role: task.role, state: task.state, ownerTitle: task.ownerTitle, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], plan: task.plan?.status ?? null, sentBack: task.feedback !== "" && task.state !== "done" })),
     posts: run.posts.slice(-40).map((post) => ({ seq: post.seq, round: post.round, author: post.author, kind: post.kind, text: excerpt(post.text, 600), to: post.to, at: post.at })),
@@ -84,7 +84,7 @@ function detailView(run: Run, deps: ApiDeps): RunDetail {
     leadReadSeq: run.leadReadSeq,
     members: run.members.map((member) => {
       const record = deps.store.member(member.agentId);
-      return { role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: excerpt(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, agent: record?.agent ?? null, model: record?.model ?? null, live: deps.adapter.stateOf(member.agentId), pr: record?.pr ? prCiView(record.pr) : null };
+      return { role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: excerpt(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, agent: record?.agent ?? null, model: record?.model ?? null, live: deps.adapter.stateOf(member.agentId), pr: record?.pr ? prCiView(record.pr) : null, ciError: record?.ciError?.message ?? null };
     }),
     tasks: run.tasks.map((task) => ({ id: task.id, title: task.title, detail: task.detail, role: task.role, deps: task.deps, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], files: task.files, state: task.state, owner: task.owner, ownerTitle: task.ownerTitle, result: task.result, plan: task.plan ? { text: task.plan.text, status: task.plan.status, feedback: task.plan.feedback, delivered: task.plan.delivered } : null, feedback: task.feedback, createdBy: task.createdBy, updatedAt: task.updatedAt })),
     posts: run.posts.slice(-300).map((post) => ({ ...post, text: excerpt(post.text, 6000) })),
@@ -119,8 +119,8 @@ function issueView(issue: string | number): { number: number | null; url: string
 }
 
 /** A member's worktree for the panel: `removed` once the lead released it (`removedAt`). */
-function memberWorktreeView(worktree: NonNullable<MemberSession["worktree"]>, pr: MemberSession["pr"]): MemberWorktreeView {
-  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: worktree.removedAt !== undefined, issue: worktree.issue === undefined ? null : issueView(worktree.issue), pr: pr ? prCiView(pr) : null };
+function memberWorktreeView(worktree: NonNullable<MemberSession["worktree"]>, pr: MemberSession["pr"], ciError: MemberSession["ciError"]): MemberWorktreeView {
+  return { name: worktree.name, branch: worktree.branch, path: worktree.path, removed: worktree.removedAt !== undefined, issue: worktree.issue === undefined ? null : issueView(worktree.issue), pr: pr ? prCiView(pr) : null, ciError: ciError?.message ?? null };
 }
 
 async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession): Promise<LeadView> {
@@ -145,7 +145,7 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
     createdAt: lead.createdAt,
     ended: lead.endedAt !== null,
     roles: lead.roles.map((role) => ({ name: role.name, candidate: role.candidate, agent: role.agent, model: role.model })),
-    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown", worktree: member.worktree ? memberWorktreeView(member.worktree, member.pr) : null })),
+    members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown", worktree: member.worktree ? memberWorktreeView(member.worktree, member.pr, member.ciError) : null })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,

@@ -43,7 +43,7 @@ function detailOf(run: Run, extra: (agentId: string) => Extra): RunDetail {
     brief: run.brief,
     leadReadSeq: run.leadReadSeq,
     // Runs captured before members were named after their roles carry a `#XXXX` suffix.
-    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title.replace(/#[0-9A-F]{3,4}$/i, ""), state: member.state, task: clip(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, pr: null, ...extra(member.agentId) })),
+    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title.replace(/#[0-9A-F]{3,4}$/i, ""), state: member.state, task: clip(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, pr: null, ciError: null, ...extra(member.agentId) })),
     tasks: run.tasks.map((task) => ({ id: task.id, title: task.title, detail: task.detail, role: task.role, deps: task.deps, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], files: task.files, state: task.state, owner: task.owner, ownerTitle: task.ownerTitle, result: task.result, plan: task.plan ? { text: task.plan.text, status: task.plan.status, feedback: task.plan.feedback, delivered: task.plan.delivered } : null, feedback: task.feedback, createdBy: task.createdBy, updatedAt: task.updatedAt })),
     posts: run.posts.slice(-300).map((post) => ({ ...post, text: clip(post.text, 6000) })),
     claims: run.claims.map((claim) => ({ ...claim, path: claim.path || "." })),

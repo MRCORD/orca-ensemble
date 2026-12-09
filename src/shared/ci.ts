@@ -61,6 +61,8 @@ export interface PrCi {
   gate: MergeGate | null;
   /** The head commit the plugin already reran an infrastructure failure on: once per commit, never again. */
   rerunSha: string | null;
+  /** The Actions runs of this head the plugin reran: "failed again after the rerun" is said only of these. Reset on a new head. */
+  rerunRuns?: number[];
   /** `${headSha}:${verdict}` last told to the lead: each finished head is told once. */
   notified: string | null;
   /** When the plugin first saw this head commit; a new head resets it. A head with no checks for NO_CHECKS_AFTER_MS is told to the lead. */
@@ -135,13 +137,14 @@ export const RUNNER_LOSS_MARKERS: readonly string[] = [
   "No space left on device",
 ];
 
-/** Conclusions that mean the job never ran to a result: cancelled, timed out, or refused before it started. */
-const INFRA_CONCLUSIONS: readonly string[] = ["cancelled", "timed_out", "startup_failure"];
+/** Conclusions that mean the job never ran to a result: timed out, or refused before it started. A cancelled job is read by its steps. */
+const INFRA_CONCLUSIONS: readonly string[] = ["timed_out", "startup_failure"];
 
 /**
  * Whether a red job failed for the machine's reasons ("infra") or for the code's ("test"). Infra when the job never
  * reached its steps, when only runner setup failed, when the job waits in a queue, or when its log shows a runner loss.
- * Anything else is the change's own failure: a test, a typecheck or a build.
+ * A cancelled job is the machine's only when no step after "Set up job" failed or was cancelled: a step cancelled by
+ * `timeout-minutes` is a hung test, the code's. Anything else is the change's own failure: a test, a typecheck or a build.
  */
 export function classifyFailure(input: {
   conclusion: string;
@@ -149,11 +152,12 @@ export function classifyFailure(input: {
   logTail: string;
   queueReason: string | null;
 }): "infra" | "test" {
-  if (INFRA_CONCLUSIONS.includes(input.conclusion)) return "infra";
-  if (input.failedSteps.length === 0) return "infra";
-  if (input.failedSteps.every((step) => step === "Set up job")) return "infra";
-  if (input.queueReason !== null) return "infra";
   if (RUNNER_LOSS_MARKERS.some((marker) => input.logTail.includes(marker))) return "infra";
+  const afterSetup = input.failedSteps.filter((step) => step !== "Set up job");
+  if (input.conclusion === "cancelled") return afterSetup.length === 0 ? "infra" : "test";
+  if (INFRA_CONCLUSIONS.includes(input.conclusion)) return "infra";
+  if (afterSetup.length === 0) return "infra";
+  if (input.queueReason !== null) return "infra";
   return "test";
 }
 
@@ -230,14 +234,26 @@ export interface ChangedFile {
   deletions: number;
 }
 
+/** What GitHub says the PR changes in all (`gh pr view --json changedFiles,additions,deletions`), to check the file list against. */
+export interface ReportedChanges {
+  changedFiles: number;
+  additions: number;
+  deletions: number;
+}
+
 /**
  * Whether the lead may merge this PR itself, given its changed files. A PR is gated when it is too large to list in full,
+ * when its file list does not add up to what GitHub reports for the PR (a list that stopped early could hide a lockfile),
  * when it touches a human-only path (a rename counts on both its old and new path), or when it changes more than
  * MAX_CHANGED_LINES lines. The reasons are shown to the user, so they name the paths and the numbers.
  */
-export function gateMerge(files: ChangedFile[]): MergeGate {
+export function gateMerge(files: ChangedFile[], reported?: ReportedChanges): MergeGate {
   const reasons: string[] = [];
+  const changed = files.reduce((total, file) => total + file.additions + file.deletions, 0);
   if (files.length >= MAX_LISTED_FILES) reasons.push(`${files.length}+ files changed: too large to merge without a human`);
+  else if (reported && (reported.changedFiles !== files.length || reported.additions + reported.deletions !== changed)) {
+    reasons.push(`the file list was incomplete: ${files.length} of ${reported.changedFiles} files read (${changed} of ${reported.additions + reported.deletions} changed lines)`);
+  }
   const humanOnly = files
     .flatMap((file) => (file.previousPath ? [file.path, file.previousPath] : [file.path]))
     .filter((path, i, all) => all.indexOf(path) === i && HUMAN_ONLY_PATTERNS.some((pattern) => pattern.test(path)));
@@ -246,7 +262,6 @@ export function gateMerge(files: ChangedFile[]): MergeGate {
     const more = humanOnly.length > MAX_NAMED_PATHS ? ` and ${humanOnly.length - MAX_NAMED_PATHS} more` : "";
     reasons.push(`touches files only a human may approve: ${shown}${more}`);
   }
-  const changed = files.reduce((total, file) => total + file.additions + file.deletions, 0);
   if (changed > MAX_CHANGED_LINES) reasons.push(`${changed} changed lines, over the ${MAX_CHANGED_LINES}-line ceiling`);
   return { ok: reasons.length === 0, reasons };
 }
@@ -265,24 +280,41 @@ export function logTail(text: string, max = CI_LOG_TAIL_CHARS): string {
   return note + plain.slice(plain.length - (max - note.length));
 }
 
-/**
- * The key the plugin uses to tell the lead about a PR's CI state once: a new head commit or a new verdict is news,
- * the same pair seen again is not.
- */
-export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks">): string {
-  return pr.verdict === "pending" && pr.checks.length === 0 ? `${pr.headSha}:nochecks` : `${pr.headSha}:${pr.verdict}`;
-}
-
 /** A head that no check reported on for this long probably has no workflow for it (path filters, a merge conflict, no CI). */
 export const NO_CHECKS_AFTER_MS = 10 * 60_000;
 
+/** A check pending for this long on one head is stuck (a hung run, a runner that never came), not slow. */
+export const STUCK_AFTER_MS = 45 * 60_000;
+
+/** The checks of a head that have been pending longer than STUCK_AFTER_MS (from when they started, else from when the head was seen). */
+export function stuckChecks(pr: Pick<PrCi, "checks" | "headSince">, nowMs: number): CheckRow[] {
+  return pr.checks.filter((check) => check.bucket === "pending" && nowMs - Date.parse(check.startedAt ?? pr.headSince) > STUCK_AFTER_MS);
+}
+
 /**
- * Whether the lead is owed a notice about this PR's head: a finished verdict, or a head that stayed without checks for
- * NO_CHECKS_AFTER_MS. A pending PR that has checks is never told: its checks are running, and nothing is asked of the lead.
+ * The key the plugin uses to tell the lead about a PR's CI state once: a new head commit or a new verdict is news,
+ * the same pair seen again is not. A pending head is news only when it has no checks (nochecks) or a check stuck for
+ * STUCK_AFTER_MS (stuck); otherwise it is just pending.
+ */
+export function noticeKey(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince">, nowMs: number = Date.now()): string {
+  if (pr.verdict === "pending") {
+    if (pr.checks.length === 0) return `${pr.headSha}:nochecks`;
+    if (stuckChecks(pr, nowMs).length) return `${pr.headSha}:stuck`;
+  }
+  return `${pr.headSha}:${pr.verdict}`;
+}
+
+/**
+ * Whether the lead is owed a notice about this PR's head: a finished verdict, a head that stayed without checks for
+ * NO_CHECKS_AFTER_MS, or a check stuck for STUCK_AFTER_MS. A pending PR whose checks run normally is never told: nothing is
+ * asked of the lead.
  */
 export function noticeDue(pr: Pick<PrCi, "headSha" | "verdict" | "checks" | "headSince" | "notified">, nowMs: number): boolean {
-  if (pr.verdict === "pending" && (pr.checks.length > 0 || nowMs - Date.parse(pr.headSince) < NO_CHECKS_AFTER_MS)) return false;
-  return noticeKey(pr) !== pr.notified;
+  const key = noticeKey(pr, nowMs);
+  if (pr.verdict === "pending") {
+    if (key.endsWith(":nochecks") ? nowMs - Date.parse(pr.headSince) < NO_CHECKS_AFTER_MS : !key.endsWith(":stuck")) return false;
+  }
+  return key !== pr.notified;
 }
 
 /** What an instabox job that GitHub still shows as QUEUED did instead: "refused" or "failed" before it ran (gh.ts queueStatus). */

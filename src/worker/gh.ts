@@ -39,28 +39,30 @@ async function isExecutable(file: string): Promise<boolean> {
   }
 }
 
-const found = new Map<string, Promise<string | null>>();
+const found = new Map<string, string>();
 
-/** Where `name` is: PATH first, then the usual install folders. Cached, so a CLI installed later needs `resetCliCache()`. */
-export function findCli(name: "gh" | "instabox"): Promise<string | null> {
-  let hit = found.get(name);
-  if (!hit) {
-    hit = (async () => {
-      const dirs = [...(process.env.PATH ?? "").split(delimiter).filter(Boolean), ...lookup.extraDirs];
-      for (const dir of dirs) {
-        const file = join(dir, name);
-        if (await isExecutable(file)) return file;
-      }
-      return null;
-    })();
-    found.set(name, hit);
+/**
+ * Where `name` is: PATH first, then the usual install folders. Only a found path is remembered: a CLI that was missing is
+ * looked for again on the next call, so one installed (or put on PATH) later is picked up by the next sweep.
+ */
+export async function findCli(name: "gh" | "instabox"): Promise<string | null> {
+  const known = found.get(name);
+  if (known) return known;
+  const dirs = [...(process.env.PATH ?? "").split(delimiter).filter(Boolean), ...lookup.extraDirs];
+  for (const dir of dirs) {
+    const file = join(dir, name);
+    if (await isExecutable(file)) {
+      found.set(name, file);
+      return file;
+    }
   }
-  return hit;
+  return null;
 }
 
-/** Forgets where the CLIs were found; for tests, and for a sweep that wants to notice a fresh install. */
+/** Forgets where the CLIs were found, and what the repositories require; for tests, and for a sweep that wants to notice a moved install. */
 export function resetCliCache(): void {
   found.clear();
+  requiredCache.clear();
 }
 
 interface Ran {
@@ -93,9 +95,9 @@ function run(file: string, args: string[], timeout: number, maxBuffer: number, c
   });
 }
 
-export type GhReason = "gh-missing" | "gh-auth" | "gh-failed";
+export type GhReason = "gh-missing" | "gh-auth" | "gh-failed" | "no-repo";
 
-/** Why a gh call could not give its data. `gh-failed` is everything else (network, a missing PR, a timeout), with gh's own message. */
+/** Why a gh call could not give its data. `gh-failed` is everything else (network, a missing PR, a timeout), with gh's own message; `no-repo`: the base's remote is not a github.com repository. */
 export class GhError extends Error {
   constructor(readonly reason: GhReason, message: string) {
     super(message);
@@ -103,17 +105,31 @@ export class GhError extends Error {
   }
 }
 
-export type GhStatus = { ok: true; path: string } | { ok: false; reason: "gh-missing" | "gh-auth"; message: string };
+export type GhStatus = { ok: true; path: string } | { ok: false; reason: "gh-missing" | "gh-auth" | "gh-failed"; message: string };
 
 const AUTH_PATTERN = /gh auth login|GH_TOKEN|not logged in|HTTP 401|Bad credentials|authentication required/i;
+/** gh could not reach GitHub: the sign-in may be fine, so this is not an auth problem. */
+const NETWORK_PATTERN = /error connecting|check your internet|githubstatus|timed out|timeout|no such host|could not resolve|dial tcp|i\/o timeout|connection (refused|reset)|network is unreachable|TLS|EOF/i;
 
-/** gh is installed and signed in to github.com; otherwise the typed reason and a message to show. Call it once per sweep. */
+/** The lines of `gh auth status` that say what is wrong: not the hostname header, and without the status marks. */
+function authProblem(text: string): string {
+  const lines = text.split("\n").map((line) => line.replace(/^\s*[X✗!✓-]\s+/, "").trim()).filter((line) => line && !/^[\w.-]+\.[a-z]{2,}$/i.test(line));
+  return lines.slice(0, 3).join(" ");
+}
+
+/**
+ * gh is installed and signed in to github.com with its active account; otherwise the typed reason and a message to show.
+ * A failure to reach GitHub is `gh-failed`, not an auth problem. Call it once per sweep.
+ */
 export async function ghStatus(): Promise<GhStatus> {
   const gh = await findCli("gh");
   if (!gh) return { ok: false, reason: "gh-missing", message: "The GitHub CLI (gh) was not found on PATH or in /opt/homebrew/bin, /usr/local/bin or ~/.local/bin." };
-  const r = await run(gh, ["auth", "status", "-h", "github.com"], GH_TIMEOUT_MS, BUFFER);
+  const r = await run(gh, ["auth", "status", "--active", "-h", "github.com"], GH_TIMEOUT_MS, BUFFER);
   if (r.code === 0) return { ok: true, path: gh };
-  return { ok: false, reason: "gh-auth", message: (r.stderr || r.stdout).trim().split("\n")[0] || "gh is not signed in to github.com (run `gh auth login`)." };
+  const text = `${r.stderr}\n${r.stdout}`;
+  const message = authProblem(r.stderr.trim() ? r.stderr : r.stdout);
+  if (r.code === null || (NETWORK_PATTERN.test(text) && !AUTH_PATTERN.test(text))) return { ok: false, reason: "gh-failed", message: message || "gh could not reach github.com." };
+  return { ok: false, reason: "gh-auth", message: message || "gh is not signed in to github.com (run `gh auth login`)." };
 }
 
 /** Runs gh; a missing gh and a sign-in problem are a GhError with their reason, other failures are left to the caller. */
@@ -144,10 +160,17 @@ export function parseGithubRemote(url: string): string | null {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-/** `owner/name` of `remote` in the repo at `cwd`. The caller passes the remote of the member's base (`fork/main` → `fork`): gh's own default repo is wrong in a fork. */
-export async function repoOfRemote(cwd: string, remote: string): Promise<string | null> {
+/**
+ * `owner/name` of `remote` in the repo at `cwd`. The caller passes the remote of the member's base (`fork/main` → `fork`):
+ * gh's own default repo is wrong in a fork. Throws a `no-repo` GhError, with git's message, when the remote is missing or
+ * is not a github.com repository.
+ */
+export async function repoOfRemote(cwd: string, remote: string): Promise<string> {
   const r = await run("git", ["-C", cwd, "remote", "get-url", remote], 15_000, BUFFER);
-  return r.code === 0 ? parseGithubRemote(r.stdout) : null;
+  if (r.code !== 0) throw new GhError("no-repo", `git remote get-url ${remote}: ${r.stderr.trim().split("\n")[0] || `exit ${r.code}`}`);
+  const repo = parseGithubRemote(r.stdout);
+  if (!repo) throw new GhError("no-repo", `The remote ${remote} (${r.stdout.trim()}) is not a github.com repository.`);
+  return repo;
 }
 
 export interface PrRef {
@@ -158,14 +181,35 @@ export interface PrRef {
   draft: boolean;
 }
 
-/** The newest PR whose head is `branch`, in any state; null when there is none. */
-export async function findPr(repo: string, branch: string): Promise<PrRef | null> {
-  const r = await gh(["pr", "list", "-R", repo, "--head", branch, "--state", "all", "--json", "number,url,headRefOid,state,isDraft", "--limit", "1"]);
+const PR_FIELDS = "number,url,headRefOid,state,isDraft";
+
+function toRef(row: any): PrRef {
+  return { number: row.number, url: row.url, headSha: row.headRefOid, state: String(row.state).toLowerCase() as PrRef["state"], draft: row.isDraft === true };
+}
+
+/**
+ * The PR of a member's branch: one whose head is `branch` in `repo` itself (a fork's PR with the same branch name is not it),
+ * created after `since` (the member's start: an older PR of a reused branch name is not its work). An open one first, else the
+ * newest; null when there is none.
+ */
+export async function findPr(repo: string, branch: string, since: string): Promise<PrRef | null> {
+  const r = await gh(["pr", "list", "-R", repo, "--head", branch, "--state", "all", "--json", `${PR_FIELDS},headRepositoryOwner,headRepository,createdAt`, "--limit", "30"]);
   const rows = r.code === 0 ? parseJson(r.stdout) : undefined;
   if (!Array.isArray(rows)) throw failed("gh pr list", r);
-  const row = rows[0];
-  if (!row) return null;
-  return { number: row.number, url: row.url, headSha: row.headRefOid, state: String(row.state).toLowerCase() as PrRef["state"], draft: row.isDraft === true };
+  const after = Date.parse(since);
+  const mine = rows
+    .filter((row) => `${row.headRepositoryOwner?.login}/${row.headRepository?.name}`.toLowerCase() === repo.toLowerCase() && !(Date.parse(row.createdAt) < after))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const row = mine.find((entry) => String(entry.state).toUpperCase() === "OPEN") ?? mine[0];
+  return row ? toRef(row) : null;
+}
+
+/** A PR by its number: its head commit, state and draft flag now. */
+export async function prView(repo: string, number: number): Promise<PrRef> {
+  const r = await gh(["pr", "view", String(number), "-R", repo, "--json", PR_FIELDS]);
+  const row = r.code === 0 ? parseJson(r.stdout) : undefined;
+  if (!row || typeof row !== "object" || row.number !== number) throw failed("gh pr view", r);
+  return toRef(row);
 }
 
 const BUCKETS: Record<string, true> = { pass: true, fail: true, pending: true, skipping: true, cancel: true };
@@ -190,18 +234,43 @@ function toRow(raw: Record<string, unknown>): CheckRow {
 
 const CHECK_FIELDS = "name,workflow,bucket,state,link,startedAt,completedAt";
 
+const REQUIRED_CACHE_MS = 10 * 60_000;
+const requiredCache = new Map<string, { required: boolean; at: number }>();
+
 /**
- * The checks of a PR's head commit: the required ones, or every check when the repo requires none. gh exits 8 while checks
- * are pending and 1 when one failed, yet prints the JSON, so stdout decides, not the exit code. A PR whose checks have not
- * been created yet gives an empty list.
+ * Whether the base branch requires any status check, from its rulesets (`rules/branches`) and its classic branch protection
+ * (`required_status_checks`; 404 = none). `gh pr checks --required` prints "no required checks reported" both when nothing is
+ * required and when something is required that has not reported yet, so that message cannot tell them apart; this can. Read
+ * once per repo and branch every 10 minutes. A source that cannot be read (403 on protection for a non-admin) is ignored
+ * while the other one answered; both unreadable is an error.
  */
-export async function prChecks(repo: string, pr: number): Promise<CheckRow[]> {
-  let r = await gh(["pr", "checks", String(pr), "-R", repo, "--required", "--json", CHECK_FIELDS]);
-  let rows = parseJson(r.stdout);
-  if (!Array.isArray(rows) && /no required checks reported/i.test(r.stderr)) {
-    r = await gh(["pr", "checks", String(pr), "-R", repo, "--json", CHECK_FIELDS]);
-    rows = parseJson(r.stdout);
-  }
+export async function requiresChecks(repo: string, branch: string): Promise<boolean> {
+  const key = `${repo}@${branch}`.toLowerCase();
+  const hit = requiredCache.get(key);
+  if (hit && Date.now() - hit.at < REQUIRED_CACHE_MS) return hit.required;
+  const encoded = branch.split("/").map(encodeURIComponent).join("/");
+  const rules = await gh(["api", `repos/${repo}/rules/branches/${encoded}`]);
+  const ruleList = rules.code === 0 ? parseJson(rules.stdout) : undefined;
+  const byRules = Array.isArray(ruleList) && ruleList.some((rule) => rule?.type === "required_status_checks");
+  const protection = await gh(["api", `repos/${repo}/branches/${encoded}/protection/required_status_checks`]);
+  const body = protection.code === 0 ? parseJson(protection.stdout) : undefined;
+  const byProtection = !!body && ((Array.isArray(body.contexts) && body.contexts.length > 0) || (Array.isArray(body.checks) && body.checks.length > 0));
+  const none = /HTTP 404|Not Found|not protected/i.test(protection.stderr);
+  if (!byRules && !byProtection && !Array.isArray(ruleList) && protection.code !== 0 && !none) throw failed("gh api required status checks", protection);
+  const required = byRules || byProtection;
+  requiredCache.set(key, { required, at: Date.now() });
+  return required;
+}
+
+/**
+ * The checks of a PR's head commit: the required ones, or every check when the base branch requires none. gh exits 8 while
+ * checks are pending and 1 when one failed, yet prints the JSON, so stdout decides, not the exit code. A PR whose checks have
+ * not been created yet, or whose required ones have not reported, gives an empty list (still pending).
+ */
+export async function prChecks(repo: string, pr: number, baseBranch: string): Promise<CheckRow[]> {
+  const required = await requiresChecks(repo, baseBranch);
+  const r = await gh(["pr", "checks", String(pr), "-R", repo, ...(required ? ["--required"] : []), "--json", CHECK_FIELDS]);
+  const rows = parseJson(r.stdout);
   if (Array.isArray(rows)) return rows.map((row) => toRow(row as Record<string, unknown>));
   if (/no (required )?checks reported/i.test(r.stderr)) return [];
   throw failed("gh pr checks", r);
@@ -251,15 +320,17 @@ const isGate = (job: RunJob) => {
 };
 
 /**
- * The first failed job of a run that is not the gate (the gate only when nothing else failed; a cancelled job only when
- * none failed), its failed steps and the end of its log; null when no job failed.
+ * The first failed job of the run's latest attempt that is not the gate, else the first cancelled one that is not, else the
+ * gate; its failed steps and the end of its log. Null when no job failed or was cancelled (a rerun may have just started).
  */
 export async function failureOf(repo: string, runId: number): Promise<RunFailure | null> {
   const view = await gh(["run", "view", String(runId), "-R", repo, "--json", "jobs"]);
   const parsed: { jobs?: RunJob[] } | undefined = view.code === 0 ? parseJson(view.stdout) : undefined; // gh's own JSON, checked below
   if (!parsed || !Array.isArray(parsed.jobs)) throw failed("gh run view", view);
   const failedJobs = parsed.jobs.filter((j) => FAILED[j.conclusion]);
-  const job = failedJobs.find((j) => !isGate(j)) ?? failedJobs[0] ?? parsed.jobs.find((j) => j.conclusion === "cancelled");
+  const cancelledJobs = parsed.jobs.filter((j) => j.conclusion === "cancelled");
+  // A failed job that is not the gate says why; so does a cancelled one (a step cut off by its timeout) next to a gate that only says "something failed".
+  const job = failedJobs.find((j) => !isGate(j)) ?? cancelledJobs.find((j) => !isGate(j)) ?? failedJobs[0] ?? cancelledJobs[0];
   if (!job) return null;
   // The log of that job alone: the run-level log ends with the gate's noise, and the failure sits further up. Logs that
   // expired ("log not found") are an empty tail, and a log that outgrew the buffer still has what was read.
@@ -290,12 +361,40 @@ export async function rerunFailed(repo: string, runId: number): Promise<{ ok: bo
   }
 }
 
-/** The files a PR changes, for the merge gate. */
-export async function prFiles(repo: string, pr: number): Promise<{ path: string; additions: number; deletions: number }[]> {
-  const r = await gh(["pr", "view", String(pr), "-R", repo, "--json", "files"]);
-  const parsed: { files?: { path: string; additions: number; deletions: number }[] } | undefined = r.code === 0 ? parseJson(r.stdout) : undefined; // gh's own JSON, checked below
-  if (!parsed || !Array.isArray(parsed.files)) throw failed("gh pr view", r);
-  return parsed.files.map((f) => ({ path: String(f.path), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }));
+/** The pages `gh api --paginate` printed: one array per page, back to back, or already one array. */
+function pagesOf(text: string): unknown[] | undefined {
+  const whole = parseJson(text);
+  if (Array.isArray(whole)) return whole.flatMap((page) => (Array.isArray(page) ? page : [page]));
+  const joined = parseJson(`[${text.trim().replace(/\]\s*\[/g, "],[")}]`);
+  return Array.isArray(joined) ? joined.flatMap((page) => (Array.isArray(page) ? page : [page])) : undefined;
+}
+
+export interface PrFiles {
+  files: { path: string; previousPath?: string; additions: number; deletions: number }[];
+  /** What GitHub says the PR changes in all, to check the list against (`gh pr view` has no file limit on these counts). */
+  reported: { changedFiles: number; additions: number; deletions: number };
+}
+
+/**
+ * The files a PR changes, for the merge gate. `gh pr view --json files` stops at 100 files (cli/cli#13338) and has no
+ * previous path for a rename, so the list is paged from the REST API (3000 files at most), with the PR's own totals next to it.
+ */
+export async function prFiles(repo: string, pr: number): Promise<PrFiles> {
+  const listed = await gh(["api", "--paginate", `repos/${repo}/pulls/${pr}/files?per_page=100`], GH_TIMEOUT_MS * 2, LOG_BUFFER);
+  const pages = listed.code === 0 ? pagesOf(listed.stdout) : undefined;
+  if (!pages) throw failed("gh api pulls files", listed);
+  const totals = await gh(["pr", "view", String(pr), "-R", repo, "--json", "additions,deletions,changedFiles"]);
+  const t: { additions?: number; deletions?: number; changedFiles?: number } | undefined = totals.code === 0 ? parseJson(totals.stdout) : undefined; // gh's own JSON, checked below
+  if (!t || typeof t.changedFiles !== "number") throw failed("gh pr view", totals);
+  return {
+    files: (pages as { filename: string; previous_filename?: string; additions?: number; deletions?: number }[]).map((f) => ({
+      path: String(f.filename),
+      ...(f.previous_filename ? { previousPath: String(f.previous_filename) } : {}),
+      additions: Number(f.additions) || 0,
+      deletions: Number(f.deletions) || 0,
+    })),
+    reported: { changedFiles: t.changedFiles, additions: Number(t.additions) || 0, deletions: Number(t.deletions) || 0 },
+  };
 }
 
 export interface InstaboxJob {
@@ -317,30 +416,37 @@ const QUEUE_STATES: Record<string, true> = { waiting: true, refused: true, faile
 
 /**
  * What instabox says about the jobs of this repo and commit, from `instabox ci --json` (an object with `jobs`, newest
- * first): the first job whose `state` is waiting, refused or failed, with its `job` name and its `reason` ("" when it has
- * none). GitHub shows such a job only as QUEUED, and a refused one never starts by itself, so this is the only way to tell a
- * PR that waits for a machine from one that will wait forever. The fields are from instabox's OpenAPI schema
- * (GitHubJob.state: waiting, starting, started, completed, refused, failed; GitHubJob.reason: "Why the job waits, was
- * refused or failed", left out when empty), not from an observed waiting job: every job `instabox ci --json` listed here
- * was completed. `instaboxJobs()` is null when instabox is missing or fails; queueStatus is then null, as it is when no
- * job of that commit is in one of those states.
+ * first): per job name only its newest record, then the first whose `state` is waiting, refused or failed, with its `job` name
+ * and its `reason` ("" when it has none). GitHub shows such a job only as QUEUED, and a refused one never starts by itself, so
+ * this is the only way to tell a PR that waits for a machine from one that will wait forever. The fields are from instabox's
+ * OpenAPI schema (GitHubJob.state: waiting, starting, started, completed, refused, failed; GitHubJob.reason: "Why the job
+ * waits, was refused or failed", left out when empty), not from an observed waiting job: every job `instabox ci --json`
+ * listed here was completed. `instaboxJobs()` is null when instabox is not installed (it is optional) and throws a GhError
+ * with its message when it runs and fails.
  */
 export async function instaboxJobs(): Promise<InstaboxJob[] | null> {
   const file = await findCli("instabox");
   if (!file) return null;
   const r = await run(file, ["ci", "--json"], GH_TIMEOUT_MS, BUFFER);
   const parsed: { jobs?: InstaboxJob[] } | undefined = r.code === 0 ? parseJson(r.stdout) : undefined;
-  return parsed && Array.isArray(parsed.jobs) ? parsed.jobs : null;
+  if (!parsed || !Array.isArray(parsed.jobs)) throw new GhError("gh-failed", `instabox ci --json: ${(r.stderr || r.stdout).trim().split("\n")[0] || (r.code === null ? "instabox timed out or could not start" : `exit ${r.code}`)}`);
+  return parsed.jobs;
 }
 
-/** The state of the first job of this repo and commit that waits, was refused or failed; `jobs` is one `instaboxJobs()` read, shared by every PR of a sweep (one `instabox ci` call per sweep). */
-export async function queueStatus(repo: string, sha: string, jobs?: InstaboxJob[] | null): Promise<QueueStatus | null> {
+/**
+ * The stop that explains a pending PR: among the newest record of each job of this repo and commit, one that waits, was
+ * refused or failed. A job named like a pending check (`names`) comes first, a refusal or failure before a wait. `jobs` is one
+ * `instaboxJobs()` read, shared by every PR of a sweep (one `instabox ci` call per sweep).
+ */
+export async function queueStatus(repo: string, sha: string, jobs?: InstaboxJob[] | null, names: string[] = []): Promise<QueueStatus | null> {
   const listing = jobs === undefined ? await instaboxJobs() : jobs;
   if (!listing) return null;
   const same = (a?: string, b?: string) => !!a && a.toLowerCase() === b?.toLowerCase();
-  for (const job of listing) {
-    if (!job.state || !QUEUE_STATES[job.state] || !same(job.repo, repo) || !same(job.commit, sha)) continue;
-    return { state: job.state as QueueStatus["state"], job: String(job.job ?? ""), reason: String(job.reason ?? "") };
-  }
-  return null;
+  const newest = new Map<string, InstaboxJob>();
+  for (const job of listing) if (same(job.repo, repo) && same(job.commit, sha) && !newest.has(String(job.job ?? "").toLowerCase())) newest.set(String(job.job ?? "").toLowerCase(), job);
+  const stops = [...newest.values()].filter((job) => job.state && QUEUE_STATES[job.state]);
+  const named = stops.filter((job) => names.some((name) => same(name, job.job)));
+  const pool = named.length ? named : stops;
+  const job = pool.find((entry) => entry.state !== "waiting") ?? pool[0];
+  return job ? { state: job.state as QueueStatus["state"], job: String(job.job ?? ""), reason: String(job.reason ?? "") } : null;
 }

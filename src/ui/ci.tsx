@@ -67,16 +67,34 @@ export function StatusChip({ pr }: { pr: PrCiView }) {
   return <Badge tone={STATUS_TONE[status]}>{status === "pending" ? <Dot tone={STATUS_TONE.pending} live /> : null}{t(`ci.status.${status}`)}</Badge>;
 }
 
-/** The compact PR line of a member card in the panel: number, status, and what waits or failed. The report has the rest. */
-export function PrLine({ pr }: { pr: PrCiView }) {
-  const note = prNote(pr);
+/** Why a member's PR can't be followed, in the warning tone: gh missing or signed out, no access, an error that repeats. */
+export function CiError({ error }: { error: string }) {
   return (
-    <span className="row" style={{ "--gap": "6px", paddingLeft: 30 } as CSSProperties}>
-      <Icon name="git-pull-request" size={12} style={{ color: STATUS_TONE[prStatus(pr)] }} />
-      <ExtLink url={pr.url} className="tiny strong">{`#${pr.number}`}</ExtLink>
-      <StatusChip pr={pr} />
-      {pr.draft && pr.state === "open" ? <span className="tiny muted">{t("ci.state.draft")}</span> : null}
-      {note ? <span className="tiny muted ellipsis grow" title={pr.humanMerge ? pr.humanMerge.join("; ") : note}>{note}</span> : null}
+    <span className="row" style={{ "--gap": "6px", color: TONE.working } as CSSProperties} title={error}>
+      <Icon name="alert" size={12} />
+      <span className="tiny ellipsis grow">{t("ci.error", { error })}</span>
+    </span>
+  );
+}
+
+/**
+ * The compact PR line of a member card in the panel: number, status, and what waits or failed; or, when the PR can't be
+ * followed, why (the PR, if there is one, is what it was when the plugin last read it). The report has the rest.
+ */
+export function PrLine({ pr, ciError }: { pr: PrCiView | null; ciError?: string | null }) {
+  const note = pr ? prNote(pr) : null;
+  return (
+    <span className="row" style={{ "--gap": "6px", paddingLeft: 30, flexWrap: "wrap" } as CSSProperties}>
+      {pr ? (
+        <>
+          <Icon name="git-pull-request" size={12} style={{ color: STATUS_TONE[prStatus(pr)] }} />
+          <ExtLink url={pr.url} className="tiny strong">{`#${pr.number}`}</ExtLink>
+          <StatusChip pr={pr} />
+          {pr.draft && pr.state === "open" ? <span className="tiny muted">{t("ci.state.draft")}</span> : null}
+          {note ? <span className="tiny muted ellipsis grow" title={pr.humanMerge ? pr.humanMerge.join("; ") : note}>{note}</span> : null}
+        </>
+      ) : null}
+      {ciError ? <CiError error={ciError} /> : null}
     </span>
   );
 }

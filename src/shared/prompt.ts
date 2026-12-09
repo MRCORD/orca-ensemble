@@ -359,18 +359,31 @@ export function ciNoticePrompt(items: readonly { title: string; branch: string; 
         return [`${head}: the required checks failed on ${sha}: ${where}.`, ...tail, "", `Send the fix to ${title} (\`${T.send}\`); it commits, you review and push again.`].join("\n");
       case "infra": {
         const stop = instaboxStopOf(pr.failure);
-        const rerun = `\`gh run rerun${pr.failure?.runId ? ` ${pr.failure.runId}` : " <run>"} --failed\``;
-        // instabox stopped the job before it ran: GitHub shows its check as queued, and it never starts by itself.
-        if (stop) return [`${head}: instabox ${stop} a job of the required checks on ${sha} before it ran${where ? `: ${where}` : ""}. GitHub shows its check as queued, and it never starts by itself. The plugin did not rerun it: it would be ${stop} again until the cause is fixed.`, ...tail, "", `Fix the cause if you can (for example wait until the machine start limit resets), rerun the job (${rerun}), and end your turn: the plugin messages you when it finishes. Otherwise tell the user.`].join("\n");
-        if (pr.rerunSha === pr.headSha) return [`${head}: the required checks failed on ${sha} again after the plugin reran them, and the failure is the machine's, not the code's${where ? `: ${where}` : ""}.`, ...tail, "", "Look at the run and tell the user."].join("\n");
+        const runId = pr.failure?.runId;
+        const rerun = `\`gh run rerun${runId ? ` ${runId}` : " <run>"} --failed\``;
+        // instabox stopped the job before it ran: GitHub shows its check as queued, its run stays in progress, and it never starts by itself.
+        if (stop) {
+          const redo = runId ? `cancel its run (\`gh run cancel ${runId}\`), then rerun it (${rerun})` : `cancel and rerun it from the PR's checks (${pr.url}/checks): its run is not known`;
+          return [`${head}: instabox ${stop} a job of the required checks on ${sha} before it ran${where ? `: ${where}` : ""}. GitHub shows its check as queued, and it never starts by itself. The plugin did not rerun it: it would be ${stop} again until the cause is fixed.`, ...tail, "", `Fix the cause if you can (for example wait until the machine start limit resets), ${redo}, and end your turn: the plugin messages you when it finishes. Otherwise tell the user.`].join("\n");
+        }
+        if (runId !== undefined && (pr.rerunRuns ?? []).includes(runId)) return [`${head}: the required checks failed on ${sha} again after the plugin reran them, and the failure is the machine's, not the code's${where ? `: ${where}` : ""}.`, ...tail, "", "Look at the run and tell the user."].join("\n");
         return [`${head}: the required checks failed on ${sha} for a reason that is the machine's, not the code's${where ? `: ${where}` : ""}. The plugin could not rerun the failed jobs: GitHub refused the rerun, or the failure has no Actions run to rerun.`, ...tail, "", `Look at the run; when it is an infrastructure failure, rerun it once yourself (${rerun}), and end your turn: the plugin messages you when it finishes.`].join("\n");
       }
-      case "pending":
-        // Only a head that stayed without checks is told (noticeDue): a pending head with checks is never a notice.
-        return `${head}: no required checks reported on ${sha} after 10 minutes. Check that the workflow ran (path filters, a merge conflict, a repo without CI), and tell the user if the PR has no CI.`;
+      case "pending": {
+        // Only a head without checks or with a stuck check is told (noticeDue): a pending head whose checks run is never a notice.
+        if (!pr.checks.length) return `${head}: no required checks reported on ${sha} after 10 minutes. Check that the workflow ran (path filters, a merge conflict, a repo without CI), and tell the user if the PR has no CI.`;
+        const stuck = pr.checks.filter((check) => check.bucket === "pending").map((check) => check.name).join(", ");
+        return `${head}: the required checks have been pending for over 45 minutes on ${sha}: ${stuck}${pr.queue ? ` (waiting: ${pr.queue})` : ""}. Look at the run (\`gh pr checks ${pr.number}\`): it may be hung or waiting for a runner that never comes. Cancel and rerun it, or tell the user.`;
+      }
     }
   });
   return [`${PLUGIN_MESSAGE_PREFIX} CI ${items.every((item) => item.pr.verdict !== "pending") ? "finished" : "needs a look"} on ${items.length === 1 ? "a member's PR" : `${items.length} members' PRs`}.`, "", blocks.join("\n\n"), "", "Then end your turn: the plugin messages you again when something else needs you."].join("\n");
+}
+
+/** What the lead is told when a member's PR can't be followed (gh missing or signed out, no access, an error that repeats). */
+export function ciBlockedPrompt(items: readonly { title: string; branch: string; message: string }[]): string {
+  const lines = items.map(({ title, branch, message }) => `- CI of ${title}'s branch \`${branch}\` can't be followed: ${message}`);
+  return [`${PLUGIN_MESSAGE_PREFIX} The plugin can't follow the CI of ${items.length === 1 ? "a member's PR" : `${items.length} members' PRs`}.`, "", ...lines, "", "Watch it with `gh pr checks <pr>` once, or tell the user. Then end your turn."].join("\n");
 }
 
 export function leadNoticePrompt(run: Run): string {
