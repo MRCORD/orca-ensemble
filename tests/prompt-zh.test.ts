@@ -113,6 +113,9 @@ function cases(): Array<[string, string, string]> {
     both("ciNoticePrompt (no checks reported)", (m) => m.ciNoticePrompt, item({ verdict: "pending" })),
     both("ciNoticePrompt (a check stuck)", (m) => m.ciNoticePrompt, item({ verdict: "pending", queue: "starts per hour limit reached", checks: [{ name: "Checks", workflow: "CI", bucket: "pending", state: "QUEUED", link: "", startedAt: null, completedAt: null }] })),
     both("ciBlockedPrompt", (m) => m.ciBlockedPrompt, [{ title: "auth", branch: "member/auth", message: "gh is not signed in" }]),
+    both("ciNoPrPrompt", (m) => m.ciNoPrPrompt, [{ title: "auth", branch: "member/auth", repos: ["MRCORD/app", "me/app-fork"] }]),
+    both("ciNoticePrompt (closed)", (m) => m.ciNoticePrompt, item({ state: "closed", verdict: "pending" })),
+    both("ciNoticePrompt (rerun refused)", (m) => m.ciNoticePrompt, item({ verdict: "infra", failure, rerunError: "run 555 cannot be rerun" })),
     both("chatNote", (m) => m.chatNote, "/plugins/ensemble/bin/agent-team"),
   ];
 }

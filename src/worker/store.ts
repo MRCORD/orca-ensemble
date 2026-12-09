@@ -71,6 +71,10 @@ export interface MemberSession {
   pr?: PrCi;
   /** Why its PR can't be followed right now (gh missing or signed out, no access, an error that repeats); cleared by the next read that works. `told`: the lead was told. */
   ciError?: { kind: "gh-missing" | "gh-auth" | "gh-failed" | "no-repo"; message: string; since: string; told?: true };
+  /** When the lead was last told of each kind of ciError: the same kind is not told again within an hour, whatever happened in between. */
+  ciTold?: Partial<Record<"gh-missing" | "gh-auth" | "gh-failed" | "no-repo", string>>;
+  /** Set while the member has reported and its branch has no PR: since when, and whether the lead was told. */
+  noPr?: { since: string; repos: string[]; told?: true };
   /** Its agent's session id, as Orca's status events and agent list name it: a chat is found by it after a restart. */
   agentSessionId?: string;
   title: string;
@@ -257,9 +261,10 @@ export class Store {
   }
 
   /** Changes the index, one change at a time, and saves it. */
-  updateIndex(change: (index: Index) => void): Promise<void> {
+  updateIndex(change: (index: Index) => void | false): Promise<void> {
     const next = this.indexQueue.catch(() => undefined).then(async () => {
-      change(this.index);
+      // `false`: nothing changed, so nothing is written and no panel refreshes.
+      if (change(this.index) === false) return;
       await writeAtomic(join(this.dir, "index.json"), JSON.stringify(this.index, null, 2) + "\n");
       this.onChange(null);
     });
@@ -315,7 +320,11 @@ export class Store {
   updatePr(terminalId: string, change: (current: PrCi | undefined) => PrCi | undefined): Promise<void> {
     return this.updateIndex((index) => {
       const member = index.members[terminalId];
-      if (member) index.members[terminalId] = { ...member, pr: change(member.pr) };
+      if (!member) return false;
+      const next = change(member.pr);
+      // The same object back means no change: not written.
+      if (next === member.pr) return false;
+      index.members[terminalId] = { ...member, pr: next };
     });
   }
 
@@ -323,7 +332,21 @@ export class Store {
   updateCiError(terminalId: string, change: (current: MemberSession["ciError"]) => MemberSession["ciError"]): Promise<void> {
     return this.updateIndex((index) => {
       const member = index.members[terminalId];
-      if (member) index.members[terminalId] = { ...member, ciError: change(member.ciError) };
+      if (!member) return false;
+      const next = change(member.ciError);
+      if (next === member.ciError) return false;
+      index.members[terminalId] = { ...member, ciError: next };
+    });
+  }
+
+  /** Changes a member's `ciTold` or `noPr` from what it is when the change runs; return the same value for no change. */
+  updateMember<K extends "ciTold" | "noPr">(terminalId: string, field: K, change: (current: MemberSession[K]) => MemberSession[K]): Promise<void> {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (!member) return false;
+      const next = change(member[field]);
+      if (next === member[field]) return false;
+      index.members[terminalId] = { ...member, [field]: next };
     });
   }
 
