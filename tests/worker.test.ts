@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrcaAdapter, type AgentRow, type OrcaWorker } from "../src/worker/adapter";
-import { advance, endLeadSession, handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
+import { advance, endLeadSession, handleShim, initCollaboration, onAgentStatus, startSweep } from "../src/worker/collab";
 import { LAUNCH_MARKER, onAgentLaunch, parseDirective, shellQuote, shellTokens, shellWords, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { Store, type LeadSession } from "../src/worker/store";
@@ -487,6 +487,27 @@ describe("members that ride Orca's orchestration", () => {
     await advance(run.id);
     expect(on.sent).toEqual([]);
     expect(store.get(run.id)!.status).toBe("closed");
+  });
+
+  it("closes, without asking Orca for its agents, a run left active by a session that ended before ending closed runs", async () => {
+    await detectOrchestration(on);
+    await store.setLead(lead("team"));
+    const run = await memberRun("term_d8", "ctx_old");
+    // What a session ended under 0.5.16 left behind: ended, its run still active with a member at work.
+    await store.patchLead("lead1", { endedAt: new Date().toISOString() });
+    const listed = vi.spyOn(on, "listAgents");
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    const stop = startSweep();
+    try {
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(store.get(run.id)!.status).toBe("closed"));
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+    expect(listed).not.toHaveBeenCalled();
+    expect(on.callsOf("orchestration worker-abandon")).toEqual([["orchestration", "worker-abandon", "--dispatch", "ctx_old"]]);
+    expect(store.activeRuns()).toEqual([]);
   });
 
   it("types into a terminal member rather than sending to its dispatch", async () => {

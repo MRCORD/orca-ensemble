@@ -10137,7 +10137,9 @@ async function closeActive(leadId, lang) {
 async function endLeadSession(leadId) {
   await store.patchLead(leadId, { endedAt: now() });
   const run2 = store.leadRun(leadId, true);
-  if (!run2) return;
+  if (run2) await closeEndedRun(run2);
+}
+async function closeEndedRun(run2) {
   await store.mutate(run2.id, (current) => ({ ...current, status: "closed", claims: [], updatedAt: now() }));
   for (const member of run2.members) {
     const session = store.member(member.agentId);
@@ -10370,7 +10372,9 @@ async function finishIfCurrent(runId, seen, endedAt, outcome, message) {
 async function reconcile(runId) {
   const run2 = store.get(runId);
   if (!run2) return;
-  const workspaceId = store.lead(run2.leadAgentId)?.workspaceId ?? null;
+  const lead = store.lead(run2.leadAgentId);
+  if (lead?.endedAt) return closeEndedRun(run2);
+  const workspaceId = lead?.workspaceId ?? null;
   if (workingMembers(run2).length) await refreshAgents(workspaceId);
   for (const member of workingMembers(run2)) {
     if (Date.now() - Date.parse(member.dispatchedAt) < 3e4) continue;
