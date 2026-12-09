@@ -10,6 +10,7 @@ import {
   taskReady, TO_ALL, touchMember, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
 } from "../shared/collab";
+import { classifyFailure, decidingChecks, gateMerge, instaboxStopOf, instaboxStopTail, logTail, noticeDue, noticeKey, prCiView, verdictOf, type CiFailure, type PrCi } from "../shared/ci";
 import { logEvents, type FlowParty, type NewEvent } from "../shared/flow";
 import { allowsMode, effectiveMode, isPromptLanguage, LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, TEAM_BIN, type CollabMode, type PromptLanguage, type TeamMode } from "../shared/modes";
 import type { RoleNote } from "../shared/prompt";
@@ -21,7 +22,9 @@ import { isAbsolute, join } from "node:path";
 import { isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type OrcaAdapter, type WorktreePush } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
+import { branchHints, failureOf, findPr, ghStatus, GhError, instaboxJobs, prChecks, prFiles, prView, queueStatus, repoOfRemote, requiredChecks, rerunFailed, runIdOf, type BranchHints, type InstaboxJob, type PrRef } from "./gh";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
+import { prLine } from "./pr-lines";
 import { asActor, newLaunchId, type LeadSession, type MemberSession, type SessionRole, type Store } from "./store";
 import { claudeTranscript, claudeTurn, lastReplyFromScreen, typedAfter } from "./transcripts";
 
@@ -290,7 +293,7 @@ async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId:
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {
     await orchestra.abandon(earlier.dispatchId).catch(() => undefined);
-    await store.setMember({ ...earlier, dispatchId: undefined, orcaTaskId: undefined });
+    await store.patchMember(earlier.terminalId, { dispatchId: undefined, orcaTaskId: undefined });
   }
   const orcaRun = teamRun.orcaRunId ?? (await orchestra.runFor(teamRun.id, leadId, `${teamRun.id} ${teamRun.title}`));
   if (!orcaRun) return null;
@@ -305,7 +308,7 @@ async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId:
     return null;
   }
   const current = store.member(member.agentId);
-  if (current) await store.setMember({ ...current, dispatchId: dispatch.dispatchId, orcaTaskId: dispatch.taskId, orcaRunId: orcaRun });
+  if (current) await store.patchMember(current.terminalId, { dispatchId: dispatch.dispatchId, orcaTaskId: dispatch.taskId, orcaRunId: orcaRun });
   return null;
 }
 
@@ -345,7 +348,7 @@ async function sendMember(id: string, text: string, leadId?: string): Promise<bo
     if (sent) {
       noteAgentWorking(id);
       // A follow-up dispatch is the one that now ends this member's turn; keep the earlier one for reference only.
-      if (sent.dispatchId !== member.dispatchId) await store.setMember({ ...member, dispatchId: sent.dispatchId });
+      if (sent.dispatchId !== member.dispatchId) await store.patchMember(id, { dispatchId: sent.dispatchId });
       return true;
     }
   }
@@ -736,7 +739,7 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
   const finished = memberOf(after, seen.agentId)?.state !== "working" && memberOf(after, seen.agentId)?.state !== "attention";
   if (finished && orchestra?.holds(session)) {
     await orchestra.abandon(session.dispatchId).catch(() => undefined);
-    await store.setMember({ ...session, dispatchId: undefined });
+    await store.patchMember(session.terminalId, { dispatchId: undefined });
   }
   return after;
 }
@@ -882,6 +885,8 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
     }
     const led = store.leadRun(terminalId, true);
     if (led) await advance(led.id);
+    // A PR's result the lead was too busy for waits for this: its turn just ended.
+    await tellLeadCi(terminalId).catch((error) => logOnce(`notice:${terminalId}`, `CI notice to ${terminalId} failed: ${String(error)}`));
   }
 }
 
@@ -919,6 +924,371 @@ async function trySummarize(leadId: string): Promise<boolean> {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// CI: the plugin follows the PR of each worktree member's branch, so the lead never waits in `gh pr checks --watch`.
+
+/** A check that waits for a runner this long is asked about at instabox. */
+const CI_WAIT_MS = 60_000;
+/** After the plugin reran a failed head, GitHub may still show the old failure for a moment: it is not read as a new one. */
+const RERUN_SETTLE_MS = 90_000;
+const NOT_STARTED = /^(QUEUED|WAITING|PENDING|REQUESTED)$/i;
+/** How many sweeps in a row a failure with the same message repeats before it is told to the lead (a network blip is not). */
+const CI_REPEATS = 3;
+/** Errors that don't pass by themselves: a 403 (SAML, no access), a repository gh can't see. Told at once. */
+const PERSISTENT_ERROR = /HTTP 40[34]|SAML|Could not resolve to a Repository|Resource not accessible|not accessible by/i;
+/** A rate limit (primary or secondary) passes by itself: it counts only when it repeats, even though it is an HTTP 403. */
+const RATE_LIMIT = /rate limit|abuse detection|HTTP 429/i;
+/** The same kind of "can't follow" is not told again to a lead within this time, whatever happened in between. */
+const TOLD_COOLDOWN_MS = 60 * 60_000;
+/** How many sweeps in a row a red check may show no failed job in its run before it is reported as the check itself. */
+const NULL_READS = 3;
+/** A member that reported and has no PR for its branch this long is told to the lead. */
+const NO_PR_AFTER_MS = 30 * 60_000;
+/** A PR whose only change is the read time is not written again within this time. */
+const CHECKED_FRESH_MS = 2 * 60_000;
+
+let followingPrs = false;
+/** Problems already written to orca.log, so a sweep that fails the same way every 30 s says it once. */
+const loggedProblems = new Set<string>();
+/** The last failure of each member's PR and how many sweeps in a row it repeated. */
+const failures = new Map<string, { message: string; count: number }>();
+/** When the plugin reran each head (`repo#number:sha`), in this process. */
+const rerunAt = new Map<string, number>();
+/** How many sweeps in a row each red run (`repo#number:sha:run`) showed no failed job. */
+const nullReads = new Map<string, number>();
+/** Leads being told right now: a notice goes out once even when the sweep and a turn's end ask together. */
+const tellingCi = new Set<string>();
+
+function logOnce(key: string, message: string): void {
+  if (loggedProblems.has(`${key}:${message}`)) return;
+  loggedProblems.add(`${key}:${message}`);
+  orca().orca.log(`${PLUGIN_MESSAGE_PREFIX} ${message}`);
+}
+
+/** The remote of a worktree's base: `fork/main` is the base of a PR into the `fork` remote; a base without a remote part is the default remote's. */
+const remoteOfBase = (base: string): string => (base.indexOf("/") > 0 ? base.slice(0, base.indexOf("/")) : "origin");
+
+/** The lead's newest run that has this member: where its PR's events are traced. */
+const runOfMember = (member: MemberSession): Run | undefined =>
+  store.allRuns().filter((run) => run.leadAgentId === member.leadTerminalId && memberOf(run, member.terminalId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+
+async function logCi(member: MemberSession, subject: string, event: Pick<NewEvent, "action" | "direction" | "note"> & { from?: FlowParty; to?: string[] }): Promise<void> {
+  const run = runOfMember(member);
+  if (run) await store.log(run.id, [{ component: "ci", from: "plugin", to: [], ...event, subject }]);
+}
+
+const freshPr = (repo: string, ref: PrRef, at: string): PrCi => ({
+  number: ref.number, url: ref.url, repo, headSha: ref.headSha, state: ref.state, draft: ref.draft, checks: [], verdict: "pending", queue: null, failure: null, gate: null, rerunSha: null, rerunRuns: [], pendingSince: {}, notified: null, headSince: at, checkedAt: at,
+});
+
+/** JSON with sorted keys, to compare two objects that were built in a different order. */
+const stableJson = (value: unknown): string => JSON.stringify(value, (_key, entry) => (entry && typeof entry === "object" && !Array.isArray(entry) ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a.localeCompare(b))) : entry));
+
+/**
+ * Stores what a sweep read, on top of the PR as it is now: a notice marked as sent while the sweep waited for gh is kept
+ * (`clearNotified`: the head ran again, so its next finish is news again), and so are the reruns made. A read that found
+ * nothing new but its own time is not written while the stored one is fresh.
+ */
+function commitPr(member: MemberSession, next: PrCi, clearNotified = false): Promise<void> {
+  return store.updatePr(member.terminalId, (current) => {
+    if (!current || current.number !== next.number) return next;
+    const sameHead = current.headSha === next.headSha;
+    const merged: PrCi = {
+      ...next,
+      notified: clearNotified ? null : current.notified,
+      rerunSha: next.rerunSha ?? (sameHead ? current.rerunSha : null),
+      rerunRuns: [...new Set([...(sameHead ? current.rerunRuns ?? [] : []), ...(next.rerunRuns ?? [])])],
+    };
+    if (stableJson({ ...merged, checkedAt: "" }) === stableJson({ ...current, checkedAt: "" }) && Date.now() - Date.parse(current.checkedAt) < CHECKED_FRESH_MS) return current;
+    return merged;
+  });
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The state of a head whose checks still run: whether they wait at instabox (a wait, or a refusal that never ends by itself).
+ * An instabox read that fails keeps the stop the head already has, instead of reading as "no stop" and flapping.
+ */
+async function pendingState(pr: PrCi, box: () => Promise<InstaboxJob[] | null>, nowMs: number): Promise<PrCi> {
+  const waiting = pr.checks.filter((check) => check.bucket === "pending" && (check.startedAt === null || NOT_STARTED.test(check.state)) && nowMs - Date.parse(check.startedAt ?? pr.headSince) > CI_WAIT_MS);
+  let status: Awaited<ReturnType<typeof queueStatus>> = null;
+  let unreadable = false;
+  if (waiting.length) {
+    try {
+      const jobs = await box();
+      unreadable = jobs === null;
+      status = await queueStatus(pr.repo, pr.headSha, jobs, pr.checks.filter((check) => check.bucket === "pending").map((check) => check.name));
+    } catch (error) {
+      unreadable = true;
+      logOnce("instabox", `CI: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (!status) return unreadable && instaboxStopOf(pr.failure) ? { ...pr, verdict: "infra", queue: null } : { ...pr, verdict: "pending", queue: null, failure: null };
+  if (status.state === "waiting") return { ...pr, verdict: "pending", queue: status.reason || "waiting for an instabox machine", failure: null };
+  // GitHub shows a job instabox refused (or failed before it ran) as queued for ever: rerunning it would be refused again.
+  const stuck = waiting.find((check) => sameName(check.name, status!.job)) ?? waiting[0]!;
+  const failure: CiFailure = { runId: runIdOf(stuck.link) ?? 0, job: status.job || stuck.name, step: null, link: stuck.link, logTail: instaboxStopTail(status.state, status.reason) };
+  return { ...pr, verdict: "infra", queue: null, failure };
+}
+
+/**
+ * The state of a head with red checks (the ones that decide): the failure read from each failed run; a test failure is the
+ * lead's. When every red run is the machine's, each is rerun once per head, and the lead hears of it only if they fail
+ * again. A red check whose run shows no failed job is a rerun starting inside the settle window or after the plugin's
+ * rerun; otherwise, after NULL_READS sweeps, it is reported as the check itself.
+ */
+async function failedState(pr: PrCi, member: MemberSession, required: string[] | null, settling: boolean): Promise<PrCi> {
+  const reds = decidingChecks(pr.checks, required).filter((check) => check.bucket === "fail" || check.bucket === "cancel");
+  const done = new Set(pr.rerunRuns ?? []);
+  const items: { failure: CiFailure; kind: "infra" | "test" }[] = [];
+  for (const check of reds) {
+    const runId = runIdOf(check.link);
+    if (runId === null) {
+      // A check that is not an Actions job (CodeQL, an app) has no log to read and nothing to rerun.
+      items.push({ failure: { runId: 0, job: check.name, step: null, link: check.link, logTail: "" }, kind: "test" });
+    } else if (!items.some((item) => item.failure.runId === runId)) {
+      const found = await failureOf(pr.repo, runId);
+      const key = `${pr.repo}#${pr.number}:${pr.headSha}:${runId}`;
+      if (!found) {
+        const reads = (nullReads.get(key) ?? 0) + 1;
+        nullReads.set(key, reads);
+        // A rerun just started: read again next sweep, tell nobody. A red check that stays without a failed job is the check's own failure.
+        if (settling || done.has(runId) || reads < NULL_READS) return { ...pr, verdict: "pending", queue: null, failure: null };
+        items.push({ failure: { runId, job: check.name, step: null, link: check.link, logTail: "" }, kind: "test" });
+        continue;
+      }
+      nullReads.delete(key);
+      const kind = classifyFailure({ conclusion: found.conclusion, failedSteps: found.failedSteps, logTail: found.logTail, queueReason: null });
+      items.push({ failure: { runId, job: found.job, step: found.failedSteps[0] ?? null, link: found.link || check.link, logTail: logTail(found.logTail) }, kind });
+    }
+  }
+  const test = items.find((item) => item.kind === "test");
+  if (test) return { ...pr, verdict: "fail", failure: test.failure };
+  const reran: number[] = [];
+  const refused: string[] = [];
+  for (const { failure } of items) {
+    if (done.has(failure.runId)) continue;
+    const rerun = await rerunFailed(pr.repo, failure.runId);
+    if (rerun.ok) {
+      reran.push(failure.runId);
+      await logCi(member, `#${pr.number}`, { action: "rerun", direction: "in", note: failure.job });
+    } else {
+      refused.push(rerun.message);
+      logOnce(`rerun:${failure.runId}`, `could not rerun ${pr.repo} run ${failure.runId}: ${rerun.message}`);
+    }
+  }
+  if (reran.length) {
+    rerunAt.set(`${pr.repo}#${pr.number}:${pr.headSha}`, Date.now());
+    // Nothing for the lead to do: the plugin tells it only if the rerun fails again.
+    return { ...pr, verdict: "pending", queue: null, failure: null, rerunSha: pr.headSha, rerunRuns: [...done, ...reran] };
+  }
+  return { ...pr, verdict: "infra", queue: null, failure: (items.find((item) => !done.has(item.failure.runId)) ?? items[0]!).failure, rerunError: refused[0] ?? null };
+}
+
+/** A member that reported and has no PR yet: remembered since when, so the lead is told when none shows up. */
+async function trackNoPr(member: MemberSession, repos: string[]): Promise<void> {
+  const run = runOfMember(member);
+  const reported = !!run && memberOf(run, member.terminalId)?.state === "done";
+  await store.updateMember(member.terminalId, "noPr", (current) => (reported ? current ?? { since: now(), repos } : undefined));
+}
+
+/** Reads one member's PR (finding it first when there is none yet), stores what changed, and traces it into the run. */
+async function followMember(seen: MemberSession, box: () => Promise<InstaboxJob[] | null>): Promise<void> {
+  const worktree = seen.worktree;
+  const lead = store.lead(seen.leadTerminalId);
+  if (!worktree || !lead) return;
+  const at = now();
+  let pr = seen.pr;
+  const repo = pr?.repo ?? (await repoOfRemote(lead.path, remoteOfBase(worktree.base)));
+  // An open PR is read by its number; none yet, or a closed one (which may be reopened, or followed by a new one), is looked up by the branch.
+  let hints: BranchHints | null = null;
+  let ref: PrRef | null;
+  if (pr?.state === "open") ref = await prView(repo, pr.number);
+  else {
+    hints = await branchHints(lead.path, worktree.branch);
+    ref = await findPr(repo, worktree.branch, seen.createdAt, hints);
+  }
+  if (!ref) {
+    await trackNoPr(seen, [repo, ...(hints?.upstreamRepo && hints.upstreamRepo.toLowerCase() !== repo.toLowerCase() ? [hints.upstreamRepo] : [])]);
+    return;
+  }
+  if (seen.noPr) await store.updateMember(seen.terminalId, "noPr", () => undefined);
+  if (pr && pr.number === ref.number && pr.state !== "open" && ref.state === pr.state) {
+    await commitPr(seen, { ...pr, checkedAt: at });
+    return;
+  }
+  if (!pr || pr.number !== ref.number) {
+    pr = freshPr(repo, ref, at);
+    await store.updatePr(seen.terminalId, () => pr);
+    await logCi(seen, `#${pr.number}`, { action: "start", direction: "in", from: seen.terminalId, note: pr.url });
+  } else if (ref.headSha !== pr.headSha) {
+    // A new head: nothing known about the old one holds, and the notice and the reruns are per commit.
+    pr = { ...freshPr(repo, ref, at), notified: pr.notified };
+  }
+  pr = { ...pr, state: ref.state, draft: ref.draft, url: ref.url };
+  const stored = pr;
+  if (ref.state !== "open") {
+    await commitPr(seen, { ...pr, checkedAt: at });
+    await logCi(seen, `#${pr.number}`, { action: "close", direction: "in", note: ref.state });
+    return;
+  }
+  // Which checks decide: the base branch's required ones when they can be read, else all of them. All are read either way.
+  const required = await requiredChecks(repo, ref.baseRef);
+  if (required === null) logOnce(`required:${repo}@${ref.baseRef}`, `The required checks of ${repo} ${ref.baseRef} can't be read: every check decides the verdict`);
+  const rows = await prChecks(repo, pr.number);
+  const nowMs = Date.now();
+  const pendingSince: NonNullable<PrCi["pendingSince"]> = {};
+  for (const row of rows) {
+    const before = pr.pendingSince?.[row.name];
+    if (row.bucket === "pending") pendingSince[row.name] = before && before.state === row.state ? before : { state: row.state, since: at };
+  }
+  let next: PrCi = { ...pr, checks: rows, pendingSince, checkedAt: at };
+  const raw = verdictOf(rows, required);
+  const unchanged = rows.length === pr.checks.length && rows.every((row, i) => row.name === pr!.checks[i]!.name && row.bucket === pr!.checks[i]!.bucket && row.completedAt === pr!.checks[i]!.completedAt);
+  const settling = pr.rerunSha === pr.headSha && nowMs - (rerunAt.get(`${repo}#${pr.number}:${pr.headSha}`) ?? 0) < RERUN_SETTLE_MS;
+  if (raw === "pending" || settling) {
+    next = settling && raw !== "pending" ? { ...next, verdict: "pending", queue: null, failure: null } : await pendingState(next, box, nowMs);
+  } else if (raw === "pass") {
+    let gate = pr.gate;
+    if (!gate) {
+      const listed = await prFiles(repo, pr.number);
+      gate = gateMerge(listed.files, listed.reported);
+    }
+    next = { ...next, verdict: "pass", queue: null, failure: null, gate };
+  } else if (unchanged && pr.failure && (pr.verdict === "fail" || pr.verdict === "infra")) {
+    next = { ...next, verdict: pr.verdict, queue: null, failure: pr.failure };
+  } else {
+    next = await failedState({ ...next, queue: null }, seen, required, settling);
+  }
+  if (next.verdict !== "infra") next = { ...next, rerunError: null };
+  // A finished head that runs again on the same commit (the lead, someone, or the plugin reran it): its next finish is news again.
+  const again = next.verdict === "pending" && pr.verdict !== "pending";
+  await commitPr(seen, next, again);
+  if (next.verdict !== stored.verdict && next.verdict !== "pending") await logCi(seen, `#${next.number}`, { action: "verdict", direction: "in", note: `${next.verdict} ${next.headSha.slice(0, 7)}` });
+}
+
+/** Notes that a member's PR could not be read: logged once, and kept on the member (and told to the lead) when it lasts. */
+async function noteCiFailure(member: MemberSession, error: unknown, logKey = member.terminalId): Promise<void> {
+  const kind = error instanceof GhError ? error.reason : "gh-failed";
+  const message = error instanceof Error ? error.message : String(error);
+  logOnce(logKey, `CI of ${member.title}: ${message}`);
+  const before = failures.get(member.terminalId);
+  const count = before?.message === message ? before.count + 1 : 1;
+  failures.set(member.terminalId, { message, count });
+  const lasting = kind !== "gh-failed" || (PERSISTENT_ERROR.test(message) && !RATE_LIMIT.test(message));
+  if (!lasting && count < CI_REPEATS) return;
+  // The same kind told within the last hour stays quiet, even across a recovery in between.
+  const lastTold = store.member(member.terminalId)?.ciTold?.[kind];
+  const quiet = !!lastTold && Date.now() - Date.parse(lastTold) < TOLD_COOLDOWN_MS;
+  await store.updateCiError(member.terminalId, (current) => {
+    if (current && current.kind === kind) return current.message === message ? current : { ...current, message };
+    return { kind, message, since: now(), ...(quiet ? { told: true as const } : {}) };
+  });
+}
+
+async function clearCiError(member: MemberSession): Promise<void> {
+  failures.delete(member.terminalId);
+  await store.updateCiError(member.terminalId, () => undefined);
+}
+
+/**
+ * Tells a lead what its members' PRs finished with (once per head), which it can't follow, and which have no PR, in one
+ * message; a busy lead is told on a later try.
+ */
+export async function tellLeadCi(leadId: string): Promise<void> {
+  const lead = store.lead(leadId);
+  if (!lead || lead.endedAt || tellingCi.has(leadId)) return;
+  const mine = store.members().filter((member) => member.leadTerminalId === leadId);
+  const nowMs = Date.now();
+  const due = mine.flatMap((member) => (member.pr && noticeDue(member.pr, nowMs) ? [{ member, pr: member.pr }] : []));
+  const blocked = mine.flatMap((member) => (member.ciError && !member.ciError.told ? [{ member, error: member.ciError }] : []));
+  const missing = mine.flatMap((member) => (member.noPr && !member.noPr.told && nowMs - Date.parse(member.noPr.since) >= NO_PR_AFTER_MS ? [{ member, noPr: member.noPr }] : []));
+  if (!due.length && !blocked.length && !missing.length) return;
+  tellingCi.add(leadId);
+  try {
+    const P = promptsFor(lead.language);
+    const branch = (member: MemberSession) => member.worktree?.branch ?? "";
+    const text = [
+      due.length ? P.ciNoticePrompt(due.map(({ member, pr }) => ({ title: member.title, branch: branch(member), pr }))) : "",
+      blocked.length ? P.ciBlockedPrompt(blocked.map(({ member, error }) => ({ title: member.title, branch: branch(member), message: error.message }))) : "",
+      missing.length ? P.ciNoPrPrompt(missing.map(({ member, noPr }) => ({ title: member.title, branch: branch(member), repos: noPr.repos }))) : "",
+    ].filter(Boolean).join("\n\n");
+    const sent = await sendWhenIdle(leadId, text, 2).catch((error) => {
+      logOnce(`notice:${leadId}`, `CI notice to ${leadId} could not be sent: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    });
+    if (!sent) return;
+    for (const { member, pr } of due) {
+      const key = noticeKey(pr, nowMs);
+      // Only `notified`, and only while the PR is still on the head that was told: a head that moved on is told again by its own key.
+      await store.updatePr(member.terminalId, (current) => (current && current.headSha === pr.headSha ? { ...current, notified: key } : current));
+      await logCi(member, `#${pr.number}`, { action: "notify", direction: "out", to: ["lead"], note: key.slice(key.indexOf(":") + 1) });
+    }
+    for (const { member, error } of blocked) {
+      await store.updateCiError(member.terminalId, (current) => (current && current.kind === error.kind ? { ...current, told: true } : current));
+      await store.updateMember(member.terminalId, "ciTold", (current) => ({ ...current, [error.kind]: now() }));
+      await logCi(member, member.title, { action: "notify", direction: "out", to: ["lead"], note: `blocked: ${error.kind}` });
+    }
+    for (const { member } of missing) {
+      await store.updateMember(member.terminalId, "noPr", (current) => (current ? { ...current, told: true } : current));
+      await logCi(member, member.title, { action: "notify", direction: "out", to: ["lead"], note: "no PR" });
+    }
+  } finally {
+    tellingCi.delete(leadId);
+  }
+}
+
+/**
+ * Reads the PR of every worktree member of a live session that has none, an open one or a closed one (which may be reopened
+ * or followed by a new one), then tells the leads what is due. One pass at a time: gh calls are slow, and a sweep that finds
+ * the last one still running skips.
+ */
+export async function followPrs(): Promise<void> {
+  if (followingPrs) return;
+  followingPrs = true;
+  try {
+    const live = new Set(store.leads().filter((lead) => !lead.endedAt).map((lead) => lead.terminalId));
+    const members = store.members().filter((member) => live.has(member.leadTerminalId) && member.worktree && member.pr?.state !== "merged");
+    if (members.length) {
+      const status = await ghStatus();
+      if (!status.ok) {
+        for (const member of members) await noteCiFailure(member, new GhError(status.reason, status.message), "gh");
+      } else {
+        // `instabox ci` lists the whole organisation: read it at most once a sweep, and only if a PR asks.
+        let listing: Promise<InstaboxJob[] | null> | null = null;
+        const box = () => (listing ??= instaboxJobs());
+        for (const [index, member] of members.entries()) {
+          try {
+            await followMember(member, box);
+            await clearCiError(member);
+          } catch (error) {
+            await noteCiFailure(member, error);
+            // gh missing or signed out fails for every member alike: say so for the rest without asking again.
+            if (error instanceof GhError && (error.reason === "gh-missing" || error.reason === "gh-auth")) {
+              for (const rest of members.slice(index + 1)) await noteCiFailure(rest, error, "gh");
+              break;
+            }
+          }
+        }
+      }
+    }
+    for (const leadId of live) await tellLeadCi(leadId).catch((error) => logOnce(`notice:${leadId}`, `CI notice to ${leadId} failed: ${String(error)}`));
+  } finally {
+    followingPrs = false;
+  }
+}
+
+/** The lines `agent-team status` shows for a lead's followed PRs, and for the members whose PR can't be followed, and why. */
+function ciStatusLines(leadId: string, zh: boolean): string[] {
+  const mine = store.members().filter((member) => member.leadTerminalId === leadId);
+  const lines = mine.flatMap((member) => [
+    ...(member.pr ? [`- ${prLine(member.title, prCiView(member.pr), zh)}`] : []),
+    ...(member.ciError ? [`- ${member.title}: ${zh ? "无法跟踪 CI" : "CI can't be followed"}: ${member.ciError.message}`] : []),
+  ]);
+  return lines.length ? ["", zh ? "PR 的 CI：" : "PR CI:", ...lines] : [];
+}
+
 /** Moves every active run along every minute, so a notice the lead was too busy for, or a missed event, is caught up. */
 let sweeping: ReturnType<typeof setInterval> | null = null;
 export function startSweep(): () => void {
@@ -926,6 +1296,7 @@ export function startSweep(): () => void {
     sweeping = setInterval(() => {
       for (const run of store.activeRuns()) void reconcile(run.id).catch((error) => orca().orca.log(`sweep of ${run.id} failed: ${String(error)}`));
       for (const lead of store.leads().filter((entry) => !entry.endedAt && orca().isIdle(entry.terminalId))) void trySummarize(lead.terminalId).catch(() => undefined);
+      void followPrs().catch((error) => orca().orca.log(`${PLUGIN_MESSAGE_PREFIX} CI sweep failed: ${String(error)}`));
     }, 30_000);
     sweeping.unref?.();
   }
@@ -1250,6 +1621,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         rosterText(ctx),
         "",
         run ? runSummary(run) : tr("No run yet.", "还没有运行。"),
+        ...ciStatusLines(agent.id, zh),
       ].join("\n"), { mode: ctx.effective, configured: ctx.team.mode, override: ctx.override, locked: ctx.locked, run: run ? { id: run.id, mode: run.mode, status: run.status, round: run.round, rounds: run.rounds } : null }));
     },
   });
@@ -2175,7 +2547,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const session = store.member(agent.id);
       if (orchestra?.holds(session) && session.orcaTaskId) {
         const done = await orchestra.workerDone(agent.id, session.dispatchId, session.orcaTaskId, "succeeded", member.title, excerpt(result, 4000));
-        if (done) await store.setMember({ ...session, dispatchId: undefined, orcaTaskId: undefined });
+        if (done) await store.patchMember(session.terminalId, { dispatchId: undefined, orcaTaskId: undefined });
       }
       return ok(tr("The lead has your report. End your turn now.", "协调器已收到你的汇报。请现在结束本轮。"));
     },

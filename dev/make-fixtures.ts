@@ -10,6 +10,7 @@ import {
   startBatch, startRound, submitPlan, summarizeBatch, taskOf, updateMember, updateTasks, upsertMember, type Brief, type Run,
 } from "../src/shared/collab";
 import { logEvents, traceRun, type FlowParty, type NewEvent } from "../src/shared/flow";
+import type { CheckBucket, PrCiView } from "../src/shared/ci";
 import type { RunDetail } from "../src/shared/views";
 
 const T0 = Date.parse("2026-11-16T09:00:00.000Z");
@@ -33,7 +34,7 @@ const ok = <T extends { run: Run; error?: string; errors?: string[] }>(result: T
   return result.run;
 };
 
-type Extra = { agent: string | null; model: string | null; live: string | null };
+type Extra = { agent: string | null; model: string | null; live: string | null; pr?: PrCiView };
 
 function detailOf(run: Run, extra: (agentId: string) => Extra): RunDetail {
   const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
@@ -42,7 +43,7 @@ function detailOf(run: Run, extra: (agentId: string) => Extra): RunDetail {
     brief: run.brief,
     leadReadSeq: run.leadReadSeq,
     // Runs captured before members were named after their roles carry a `#XXXX` suffix.
-    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title.replace(/#[0-9A-F]{3,4}$/i, ""), state: member.state, task: clip(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, ...extra(member.agentId) })),
+    members: run.members.map((member) => ({ role: member.role, agentId: member.agentId, title: member.title.replace(/#[0-9A-F]{3,4}$/i, ""), state: member.state, task: clip(member.task, 6000), result: member.result, collected: member.collected, readSeq: member.readSeq, inboxSeq: member.inboxSeq, retired: member.retired, dispatchedAt: member.dispatchedAt, pr: null, ciError: null, ...extra(member.agentId) })),
     tasks: run.tasks.map((task) => ({ id: task.id, title: task.title, detail: task.detail, role: task.role, deps: task.deps, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], files: task.files, state: task.state, owner: task.owner, ownerTitle: task.ownerTitle, result: task.result, plan: task.plan ? { text: task.plan.text, status: task.plan.status, feedback: task.plan.feedback, delivered: task.plan.delivered } : null, feedback: task.feedback, createdBy: task.createdBy, updatedAt: task.updatedAt })),
     posts: run.posts.slice(-300).map((post) => ({ ...post, text: clip(post.text, 6000) })),
     claims: run.claims.map((claim) => ({ ...claim, path: claim.path || "." })),
@@ -208,12 +209,83 @@ function delegationRun(): { run: Run; extra: Record<string, Extra> } {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// An epic run whose members each opened a PR: one in every CI state (waiting for a box, green, green but a human must
+// merge, red, an infrastructure failure the plugin reran, merged), with the events the plugin logs for them.
+
+type CheckSpec = [name: string, bucket: CheckBucket, startSecondsAgo: number | null, seconds: number | null];
+
+function ciPr(number: number, over: Partial<PrCiView> & { checks: CheckSpec[] }): PrCiView {
+  const { checks, ...rest } = over;
+  const end = T0 + clock * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return {
+    number, url: `https://github.com/MRCORD/fudis-web/pull/${number}`, repo: "MRCORD/fudis-web", headSha: `${(0xa1b2c3d + number * 7919).toString(16).padStart(7, "0")}4e5f60718293a4b5c6d7e8`.slice(0, 40), state: "open", draft: false,
+    verdict: "pending", queue: null, failure: null, humanMerge: null, reran: false, checkedAt: iso(end - 8000),
+    ...rest,
+    checks: checks.map(([name, bucket, ago, took]) => ({
+      name, bucket, link: `https://github.com/MRCORD/fudis-web/actions/runs/${9_000_000 + number}/job/${name.length}`,
+      startedAt: ago === null ? "0001-01-01T00:00:00Z" : iso(end - ago * 1000),
+      completedAt: ago === null || took === null ? null : iso(end - (ago - took) * 1000),
+    })),
+  };
+}
+
+function ciRun(): { run: Run; extra: Record<string, Extra> } {
+  clock = 0;
+  let run = createRun({ id: "RCIDEMO001", leadAgentId: "term_lead3", workspaceId: "w", mode: "delegation", title: "Add request timeouts to the six services, one PR each", reason: "Six independent services, each in its own worktree and PR; the plugin follows the PRs.", language: "en", now: at() });
+  run = logEvents(run, traceRun(null, run, "lead"), at());
+  const roles = ["billing", "search", "notify", "web", "api", "docs"];
+  run = step(run, (current, now) => addBatch(current, { title: run.title, reason: run.reason, warnings: [], followUp: false }, now), "lead", 5);
+  for (const [index, role] of roles.entries()) {
+    const packet = { role, agentId: `term_ci_${role}`, title: role, task: `Add timeouts to services/${role} and open a PR.` };
+    run = step(run, (current, now) => {
+      const added = ok(addTasks(current, [{ title: packet.task, detail: packet.task, role }], "lead", now));
+      let next = upsertMember(added, packet, now);
+      next = { ...next, tasks: next.tasks.map((task) => (task.id === `T${index + 1}` ? { ...task, state: "doing" as const, owner: packet.agentId, ownerTitle: packet.title } : task)) };
+      return attachPacket(next, `T${index + 1}`);
+    }, "lead", 3);
+  }
+  const numbers: Record<string, number> = { billing: 412, search: 413, notify: 414, web: 415, api: 416, docs: 417 };
+  for (const role of roles) {
+    run = step(run, (current, now) => finishMember(current, `term_ci_${role}`, "completed", `services/${role}: timeouts added, branch pushed, PR #${numbers[role]} opened.`, now), `term_ci_${role}`, 30);
+    run = note(run, [{ component: "ci", action: "start", direction: "in", from: `term_ci_${role}`, to: [], subject: `#${numbers[role]}`, note: `https://github.com/MRCORD/fudis-web/pull/${numbers[role]}` }], 4);
+  }
+  const verdict = (role: string, text: string) => note(run, [{ component: "ci", action: "verdict", direction: "in", from: "plugin", to: [], subject: `#${numbers[role]}`, note: text }], 20);
+  const notify = (role: string, text: string) => note(run, [{ component: "ci", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: `#${numbers[role]}`, note: text }], 2);
+  run = verdict("search", "pass 5e1f3a9");
+  run = notify("search", "pass");
+  run = verdict("notify", "pass 7c20b44");
+  run = notify("notify", "pass");
+  run = verdict("web", "fail 0d9e812");
+  run = notify("web", "fail");
+  run = verdict("api", "infra 3b7a5c0");
+  run = note(run, [{ component: "ci", action: "rerun", direction: "in", from: "plugin", to: [], subject: `#${numbers.api}`, note: "Test shard 2/3" }], 3);
+  run = note(run, [{ component: "ci", action: "close", direction: "in", from: "plugin", to: [], subject: `#${numbers.docs}`, note: "merged" }], 15);
+  const gate: CheckSpec = ["Validate & Test", "pass", 410, 395];
+  const prs: Record<string, PrCiView> = {
+    billing: ciPr(412, { verdict: "pending", queue: "starts per hour limit reached (50 of 50)", checks: [["Validate & Test", "pending", null, null], ["Checks", "pending", null, null], ["Build", "skipping", null, null]] }),
+    search: ciPr(413, { verdict: "pass", checks: [gate, ["Checks", "pass", 410, 212], ["Build", "pass", 190, 96]] }),
+    notify: ciPr(414, { verdict: "pass", humanMerge: ["touches .github/workflows/ci.yml", "touches migrations/0042_timeouts.sql"], checks: [gate, ["Checks", "pass", 410, 200]] }),
+    web: ciPr(415, { verdict: "fail", failure: { job: "Test shard 2/3", step: "Run vitest", link: "https://github.com/MRCORD/fudis-web/actions/runs/9000415/job/17" }, checks: [["Validate & Test", "fail", 420, 405], ["Checks", "pass", 420, 210], ["Test shard 2/3", "fail", 380, 150], ["Build", "cancel", 380, 12]] }),
+    api: ciPr(416, { verdict: "infra", reran: true, failure: { job: "Test shard 2/3", step: "Set up job", link: "https://github.com/MRCORD/fudis-web/actions/runs/9000416/job/17" }, checks: [["Validate & Test", "fail", 60, 41], ["Checks", "pass", 60, 14], ["Test shard 2/3", "cancel", 58, 30]] }),
+    docs: ciPr(417, { state: "merged", verdict: "pass", checks: [gate] }),
+  };
+  return {
+    run,
+    extra: Object.fromEntries(roles.map((role, index) => [`term_ci_${role}`, { agent: index % 2 ? "codex" : "claude", model: index % 2 ? "gpt-5.1-codex" : "sonnet", live: role === "docs" ? "done" : "waiting", pr: prs[role]! }])),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 
 const fixtures: Record<string, RunDetail> = {};
 const team = teamRun();
 fixtures[team.run.id] = detailOf(team.run, (id) => team.extra[id] ?? { agent: null, model: null, live: null });
 const delegation = delegationRun();
 fixtures[delegation.run.id] = detailOf(delegation.run, (id) => delegation.extra[id] ?? { agent: null, model: null, live: null });
+
+const ciDemo = ciRun();
+fixtures[ciDemo.run.id] = detailOf(ciDemo.run, (id) => ciDemo.extra[id] ?? { agent: null, model: null, live: null });
 
 const root = join(homedir(), ".orca-ensemble");
 for (const store of existsSync(root) ? readdirSync(root) : []) {

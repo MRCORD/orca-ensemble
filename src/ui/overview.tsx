@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { OverviewView, SessionOverview } from "../shared/views";
 import { t } from "./i18n";
 import { AgentAvatar, Badge, Button, Empty, Icon, Spinner, stateTone, TONE, useNow } from "./kit";
+import { ciCounts } from "./ci";
 import { call, onChanged } from "./orca";
 import { agoText, liveText } from "./run/common";
 
@@ -101,6 +102,7 @@ function SessionCard({ session, now }: { session: SessionOverview; now: number }
             <span className="o-progress-done" style={{ width: total ? `${(run.tasks.done / total) * 100}%` : "0%" }} />
             <span className="o-progress-doing" style={{ width: total ? `${(run.tasks.doing / total) * 100}%` : "0%" }} />
           </div>
+          {run.ci ? <div className="tiny" style={{ color: run.ci.red ? TONE.attention : run.ci.pending ? TONE.working : TONE.done }}><Icon name="git-pull-request" size={11} /> {ciCounts(run.ci)}</div> : null}
           <div className="row between tiny muted">
             <span>{t("overview.tasks", { done: run.tasks.done, total })}{run.tasks.doing ? ` · ${t("overview.doing", { count: run.tasks.doing })}` : ""}</span>
             <span>{t("overview.updated", { ago: agoText(run.updatedAt, now) })}</span>

@@ -285,7 +285,8 @@ export const STRINGS = {
     "reports": "Reports",
     "split": "Task split",
     "contexts": "Sub-agent contexts",
-    "summary": "Summary"
+    "summary": "Summary",
+    "ci": "CI"
    },
    "delegationTasks": "Delegated tasks",
    "took": "took {{time}}",
@@ -329,7 +330,8 @@ export const STRINGS = {
     "reports": "Each member's final report goes to the orchestrator, which collects them and integrates the result.",
     "split": "The orchestrator splits the request into self-contained packets, one per role, each stating the goal, the files and what to report. Each delegation is a batch; the plugin checks that the roles' folders don't overlap, so no two packets write the same files.",
     "contexts": "Each sub-agent works in its own context: it sees only the packets it was given, not the other sub-agents or their results, and reports only to the orchestrator. A member that is reused keeps what it learned in earlier packets.",
-    "summary": "Once the reports are in, the orchestrator merges them into one answer for you. Delegation (MA-04) has no check step: sub-task results are summarized as they are; use team mode when members should check each other."
+    "summary": "Once the reports are in, the orchestrator merges them into one answer for you. Delegation (MA-04) has no check step: sub-task results are summarized as they are; use team mode when members should check each other.",
+    "ci": "The plugin follows the pull request of each worktree member: its required checks on GitHub, every sweep. When a head commit finishes it tells the orchestrator once: green, red with where it failed, or an infrastructure failure the plugin reruns once itself. The orchestrator never waits in a command."
    },
    "summary": {
     "briefConfirmed": "confirmed · {{count}} acceptance criteria",
@@ -348,7 +350,9 @@ export const STRINGS = {
     "contexts": "{{count}} sub-agents · {{working}} working",
     "summarized": "batch {{round}} summarized",
     "summaryWaiting": "waiting for the summary",
-    "summaryNone": "no summary yet"
+    "summaryNone": "no summary yet",
+    "ci": "{{prs}} PRs · {{merged}} merged · {{pass}} green · {{pending}} running · {{red}} red",
+    "ciNone": "no PR yet"
    },
    "event": {
     "confirm": "{{from}} confirmed the brief",
@@ -391,7 +395,12 @@ export const STRINGS = {
     "attention": "{{from}} needs attention",
     "resume": "{{from}} went on",
     "summarize": "{{from}} summarized batch {{subject}}",
-    "summaryDeliver": "summary sent to {{to}}"
+    "summaryDeliver": "summary sent to {{to}}",
+    "ciStart": "{{from}} opened PR {{subject}}",
+    "ciVerdict": "{{subject}} checks: {{note}}",
+    "ciRerun": "plugin reran the failed jobs of {{subject}}",
+    "ciNotify": "told {{to}} about {{subject}}",
+    "ciClose": "{{subject}} {{note}}"
    },
    "tasks": {
     "filter": {
@@ -453,6 +462,50 @@ export const STRINGS = {
     "rounds": "Rounds",
     "planApproval": "Plans need approval",
     "none": "No brief yet: the orchestrator agrees one with you before a team run starts."
+   }
+  },
+  "ci": {
+   "status": {
+    "pending": "running",
+    "pass": "green",
+    "fail": "red",
+    "infra": "infra failure",
+    "merged": "merged",
+    "closed": "closed"
+   },
+   "bucket": {
+    "pass": "passed",
+    "fail": "failed",
+    "pending": "running",
+    "skipping": "skipped",
+    "cancel": "cancelled"
+   },
+   "state": {
+    "open": "open",
+    "draft": "draft",
+    "merged": "merged",
+    "closed": "closed"
+   },
+   "head": "head {{sha}}",
+   "queue": "waiting for a box: {{reason}}",
+   "humanMerge": "human must merge",
+   "failedIn": "failed in {{job}}",
+   "failedStep": "failed in {{job}}, step {{step}}",
+   "reran": "reran once",
+   "rerunHint": "The plugin reran the failed jobs once. A second failure on the same commit is not rerun.",
+   "error": "CI can't be followed: {{error}}",
+   "noChecks": "No required check reported yet.",
+   "none": "No PR yet. The plugin follows the PR of each worktree member once its branch is pushed.",
+   "checked": "checked {{ago}}",
+   "open": "Open on GitHub",
+   "count": {
+    "line": "CI: {{counts}}",
+    "running": "{{count}} running",
+    "green": "{{count}} green",
+    "red": "{{count}} red",
+    "merged": "{{count}} merged",
+    "none_one": "{{count}} PR",
+    "none_other": "{{count}} PRs"
    }
   },
   "overview": {
@@ -939,7 +992,8 @@ export const STRINGS = {
     "reports": "结果汇报",
     "split": "任务拆分",
     "contexts": "子智能体上下文",
-    "summary": "汇总"
+    "summary": "汇总",
+    "ci": "CI"
    },
    "delegationTasks": "委派任务",
    "took": "用时 {{time}}",
@@ -983,7 +1037,8 @@ export const STRINGS = {
     "reports": "每个成员的最终汇报交给协调器，协调器收取后整合结果。",
     "split": "协调器把需求拆成互相独立的任务包，每个角色一个，写清目标、文件和要汇报的内容。每次委派是一批；插件会检查各角色的文件夹是否重叠，避免两个任务包改同一批文件。",
     "contexts": "每个子智能体只在自己的上下文里工作：只看得到交给它的任务包，看不到其他子智能体和它们的结果，也只向协调器汇报。复用已有成员时，它会保留之前任务包里的上下文。",
-    "summary": "汇报收齐后，协调器把它们整合成一个结果交给你。委派模式（MA-04）没有验收环节：子任务的结果会被直接汇总；需要成员互相检查时，请用团队模式。"
+    "summary": "汇报收齐后，协调器把它们整合成一个结果交给你。委派模式（MA-04）没有验收环节：子任务的结果会被直接汇总；需要成员互相检查时，请用团队模式。",
+    "ci": "插件会跟踪每个工作树成员的 PR：每次巡检都读取它在 GitHub 上的必需检查。某个提交的检查结束后，只通知协调器一次：通过、失败（附失败位置），或基础设施故障（插件会自己重跑一次）。协调器不必在命令里干等。"
    },
    "summary": {
     "briefConfirmed": "已确认 · {{count}} 条验收标准",
@@ -1002,7 +1057,9 @@ export const STRINGS = {
     "contexts": "{{count}} 个子智能体 · {{working}} 个工作中",
     "summarized": "第 {{round}} 批已汇总",
     "summaryWaiting": "等待汇总",
-    "summaryNone": "还没有汇总"
+    "summaryNone": "还没有汇总",
+    "ci": "{{prs}} 个 PR · {{merged}} 个已合并 · {{pass}} 个通过 · {{pending}} 个运行中 · {{red}} 个失败",
+    "ciNone": "还没有 PR"
    },
    "event": {
     "confirm": "{{from}}确认了需求简报",
@@ -1045,7 +1102,12 @@ export const STRINGS = {
     "attention": "{{from}} 需要处理",
     "resume": "{{from}} 继续工作",
     "summarize": "{{from}}汇总了第 {{subject}} 批的结果",
-    "summaryDeliver": "汇总已交给{{to}}"
+    "summaryDeliver": "汇总已交给{{to}}",
+    "ciStart": "{{from}}开了 PR {{subject}}",
+    "ciVerdict": "{{subject}} 的检查：{{note}}",
+    "ciRerun": "插件重跑了 {{subject}} 失败的任务",
+    "ciNotify": "已就 {{subject}} 通知{{to}}",
+    "ciClose": "{{subject}} {{note}}"
    },
    "tasks": {
     "filter": {
@@ -1107,6 +1169,50 @@ export const STRINGS = {
     "rounds": "轮数",
     "planApproval": "计划需要审批",
     "none": "还没有需求简报：团队运行开始前，协调器会先和你确认需求。"
+   }
+  },
+  "ci": {
+   "status": {
+    "pending": "运行中",
+    "pass": "通过",
+    "fail": "失败",
+    "infra": "基础设施故障",
+    "merged": "已合并",
+    "closed": "已关闭"
+   },
+   "bucket": {
+    "pass": "通过",
+    "fail": "失败",
+    "pending": "运行中",
+    "skipping": "已跳过",
+    "cancel": "已取消"
+   },
+   "state": {
+    "open": "打开",
+    "draft": "草稿",
+    "merged": "已合并",
+    "closed": "已关闭"
+   },
+   "head": "提交 {{sha}}",
+   "queue": "等待机器：{{reason}}",
+   "humanMerge": "需人工合并",
+   "failedIn": "失败于 {{job}}",
+   "failedStep": "失败于 {{job}}，步骤 {{step}}",
+   "reran": "已重跑一次",
+   "rerunHint": "插件已重跑失败的任务一次；同一提交再次失败不会再重跑。",
+   "error": "无法跟踪 CI：{{error}}",
+   "noChecks": "还没有必需检查的结果。",
+   "none": "还没有 PR。成员的分支推送后，插件会跟踪它的 PR。",
+   "checked": "{{ago}}检查",
+   "open": "在 GitHub 打开",
+   "count": {
+    "line": "CI：{{counts}}",
+    "running": "{{count}} 个运行中",
+    "green": "{{count}} 个通过",
+    "red": "{{count}} 个失败",
+    "merged": "{{count}} 个已合并",
+    "none_one": "{{count}} 个 PR",
+    "none_other": "{{count}} 个 PR"
    }
   },
   "overview": {

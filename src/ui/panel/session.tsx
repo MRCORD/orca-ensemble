@@ -6,7 +6,8 @@ import { runtimeLabel } from "../../shared/team";
 import type { AppState, LeadView, MemberWorktreeView } from "../../shared/views";
 import { t } from "../i18n";
 import { AgentAvatar, Badge, Button, Dot, Empty, Icon, Segmented, stateTone, useNow } from "../kit";
-import { call, orca } from "../orca";
+import { ExtLink, PrLine } from "../ci";
+import { call } from "../orca";
 import { ComponentDetail, RunOverview, type ComponentPage } from "../run";
 
 const tone = (value: string) => ({ "--tone": value }) as CSSProperties;
@@ -163,17 +164,10 @@ function IssueLink({ issue }: { issue: NonNullable<MemberWorktreeView["issue"]> 
   const url = issue.url;
   const label = issue.number !== null ? `#${issue.number}` : url;
   if (!url) return <span className="tiny muted">{label}</span>;
-  return (
-    <a className="tiny ellipsis" href={url} target="_blank" rel="noreferrer" title={url} onClick={(event) => {
-      const shell = orca().shell;
-      if (!shell) return;
-      event.preventDefault();
-      void shell.openExternal(url);
-    }}>{label}</a>
-  );
+  return <ExtLink url={url} className="tiny ellipsis">{label}</ExtLink>;
 }
 
-function Members({ lead }: { lead: LeadView }) {
+export function Members({ lead }: { lead: LeadView }) {
   const runMembers = lead.run?.members ?? [];
   const rows = lead.members.map((member) => {
     const inRun = runMembers.find((entry) => entry.agentId === member.terminalId);
@@ -207,6 +201,7 @@ function Members({ lead }: { lead: LeadView }) {
                     {member.worktree.removed ? <span className="tiny muted">{t("app.worktreeRemoved")}</span> : <Button size="sm" onClick={() => void call("focus", { terminalId: member.terminalId })}>{t("app.goThere")}</Button>}
                   </span>
                 )}
+                {(member.worktree?.pr || member.worktree?.ciError) && <PrLine pr={member.worktree.pr} ciError={member.worktree.ciError} />}
               </div>
             );
           })}
